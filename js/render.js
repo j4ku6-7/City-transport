@@ -232,10 +232,17 @@ const Render = {
     return { x: pts[i].x - dz * o, y: pts[i].y, z: pts[i].z + dx * o };
   },
 
+  // where a stop's shelters stand: either side of a two-way street, only the right-hand kerb of a one-way one
+  // (one carriageway of a dual carriageway: the traffic on it all goes the same way)
+  stopSides(st) {
+    const e = st.e;
+    if (e.oneway && !st.platform) return { sides: [1], o: Math.max(laneOffset(e) + 2.4, e.width / 2 + 1.3) };
+    return { sides: [-1, 1], o: laneOffset(e) + (st.platform ? 2.6 : 2.4) };
+  },
   stopMesh(st) {
-    const g = new THREE.Group(), e = st.e, q = e.poly.at(st.s), o = laneOffset(e) + (st.platform ? 2.6 : 2.4);
+    const g = new THREE.Group(), e = st.e, q = e.poly.at(st.s), { sides, o } = this.stopSides(st);
     const ang = Math.atan2(-q.dz, q.dx);
-    for (const side of [-1, 1]) {
+    for (const side of sides) {
       const x = q.x - q.dz * o * side, z = q.z + q.dx * o * side, y = e.bridge ? q.y : Terrain.height(x, z);
       const s = new THREE.Group();
       s.position.set(x, y, z); s.rotation.y = ang + (side < 0 ? Math.PI : 0);
@@ -370,7 +377,7 @@ const Render = {
     const M = new THREE.Matrix4(), c = new THREE.Color(), im = this.people;
     let n = 0;
     for (const st of Net.stops.values()) {
-      const e = st.e, q = e.poly.at(st.s), o = laneOffset(e) + 2.4;
+      const e = st.e, q = e.poly.at(st.s), o = this.stopSides(st).o - (st.platform ? 0.2 : 0), one = this.stopSides(st).sides.length === 1;
       let k = 0;
       for (const [code, list] of st.q) {
         const line = Net.lines.find((l) => l.id === code >> 1);
@@ -379,7 +386,7 @@ const Render = {
         const d = line.dirs[code & 1], sIdx = d.stops.findIndex((x) => x.ref === st);
         if (sIdx < 0) continue;
         const pt = d.poly.at(d.stops[sIdx].s);
-        const side = Math.sign((pt.x - q.x) * -q.dz + (pt.z - q.z) * q.dx) || 1;
+        const side = one ? 1 : Math.sign((pt.x - q.x) * -q.dz + (pt.z - q.z) * q.dx) || 1;
         const shown = Math.min(list.length, 24);
         for (let i = 0; i < shown && n < im.instanceMatrix.count; i++, k++) {
           const h = (st.id * 97 + k * 31) % 100 / 100, along = (k % 8) * 1.4 - 5 + h * 0.5, out = o + 0.3 + Math.floor(k / 8) * 0.9 + h * 0.3;
