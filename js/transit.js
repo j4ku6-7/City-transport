@@ -1,0 +1,482 @@
+'use strict';
+// The network the player builds: stops, lines, tram track, trolleybus wires, priority lanes,
+// and the vehicles that run the lines.
+
+const MODES = {
+  bus: { name: 'Bus', icon: '🚌', desc: 'Runs on any street. Cheapest to start, diesel costs add up.' },
+  trolley: { name: 'Trolleybus', icon: '🚎', desc: 'Needs overhead wires on its whole route. Cheap to run, quiet, strong on hills.' },
+  tram: { name: 'Tram', icon: '🚋', desc: 'Needs track and platforms. Big, comfortable, carries crowds; can\'t climb steep streets.' },
+};
+// cap = everyone, seated and standing. perKm = energy, perDay = upkeep; drivers are paid by the hour.
+const VEHICLES = {
+  midi:  { mode: 'bus', name: 'Midibus 9 m', cap: 45, len: 9, sections: 1, vmax: 50, acc: 1.1, cost: 35000, perKm: 0.55, perDay: 45, doors: 2, comfort: 0,
+           desc: 'Small and cheap. Fine for quiet routes and narrow old-town streets.' },
+  solo:  { mode: 'bus', name: 'Standard bus 12 m', cap: 90, len: 12, sections: 1, vmax: 50, acc: 1.0, cost: 50000, perKm: 0.75, perDay: 60, doors: 3, comfort: 0,
+           desc: 'The workhorse diesel bus.' },
+  artic: { mode: 'bus', name: 'Articulated bus 18 m', cap: 140, len: 18, sections: 2, vmax: 50, acc: 0.9, cost: 75000, perKm: 1.0, perDay: 80, doors: 4, comfort: 0,
+           desc: 'Bendy bus for busy routes: half again as many people, same one driver.' },
+  ebus:  { mode: 'bus', name: 'Electric bus 12 m', cap: 80, len: 12, sections: 1, vmax: 50, acc: 1.2, cost: 90000, perKm: 0.25, perDay: 55, doors: 3, comfort: 4,
+           desc: 'Quiet and smooth, needs no wires. Dear to buy, cheap to run; batteries take a little room.' },
+  tb12:  { mode: 'trolley', name: 'Trolleybus 12 m', cap: 90, len: 12, sections: 1, vmax: 50, acc: 1.3, cost: 80000, perKm: 0.3, perDay: 50, doors: 3, comfort: 4,
+           desc: 'Electric from the wires: quick away from stops and up hills.' },
+  tb18:  { mode: 'trolley', name: 'Trolleybus 18 m', cap: 140, len: 18, sections: 2, vmax: 50, acc: 1.2, cost: 110000, perKm: 0.4, perDay: 65, doors: 4, comfort: 4,
+           desc: 'Articulated trolleybus for the busiest wired routes.' },
+  tram2: { mode: 'tram', name: 'Classic tram pair 2 × 15 m', cap: 220, len: 31, sections: 2, vmax: 55, acc: 0.9, cost: 140000, perKm: 0.9, perDay: 130, doors: 6, comfort: -6, coupled: true,
+           desc: 'Two coupled high-floor trams, bought second-hand: cheap and roomy, but rattly, with steps to climb.' },
+  tram3: { mode: 'tram', name: 'Low-floor tram 20 m', cap: 140, len: 20, sections: 3, vmax: 60, acc: 1.2, cost: 200000, perKm: 0.5, perDay: 90, doors: 4, comfort: 6,
+           desc: 'Modern three-section tram: step-free and smooth.' },
+  tram5: { mode: 'tram', name: 'Low-floor tram 32 m', cap: 230, len: 32, sections: 5, vmax: 60, acc: 1.2, cost: 300000, perKm: 0.7, perDay: 120, doors: 6, comfort: 6,
+           desc: 'Long five-section tram for trunk lines.' },
+};
+const DRIVER_HOUR = 24;            // € per vehicle-hour in service
+const STOP_COST = 2000, PLATFORM_COST = 5000, TRACK_COST = 150, WIRE_COST = 30, LANE_COST = 25;   // € (track and wire per metre of street)
+const UPKEEP = { stop: 6, platform: 10, track: 0.06, wire: 0.025, lane: 0.01 };                    // € per day (per metre for track, wire, lanes)
+const STOP_GAP = 60;               // metres between stops on the same street
+const LAYOVER = 150;               // seconds at least at each end of a line
+const LINE_COLORS = ['#e0393e', '#1f6feb', '#2fae5a', '#ff9f1a', '#9b4dff', '#00a3a3', '#d6336c', '#795548', '#5c7cfa', '#f06595', '#20c997', '#495057'];
+const SELL_BACK = 0.6;             // vehicles sell for this share of their price
+const laneOffset = (e) => clamp(e.width / 4, 1.6, 3.4);
+// new tram track goes down the middle of the street, as on most real tramways: two tracks 3.2 m apart
+const TRACK_GAP = 1.6;
+
+const Net = {
+  reset() {
+    this.stops = new Map(); this.lines = []; this.track = new Set(); this.wire = new Set(); this.lane = new Set();
+    this.nextStop = 1; this.nextLine = 1; this.version = 0;
+    // real tram tracks in the streets are there to use; overhead wire is always the player's own
+    this.has = { track: (e) => e.track0 || this.track.has(e.id), wire: (e) => this.wire.has(e.id) };
+    // trams run only where track is laid (or, for plans, planned)
+    this.hasTram = { ...this.has, require: (e) => this.has.track(e) };
+    this.hasTramPlan = { ...this.has, require: (e) => this.has.track(e) || (typeof Plans !== 'undefined' && Plans.trackPlanned(e)) };
+    OH.reset();
+  },
+  changed() { this.version++; },
+  hasTrack(e) { return this.has.track(e); },
+  hasWire(e) { return this.has.wire(e); },
+  stopList() { return [...this.stops.values()]; },
+
+  // ---------- stops ----------
+  // where a stop would go near (x, z): { ok, msg, e, s, x, z, name }
+  stopSpot(x, z, mode = null, planned = false) {
+    const fits = (e) => mode === 'tram' ? e.mainTram : mode ? e.mainRoad : (e.mainRoad || e.mainTram);
+    const ne = City.nearestEdge(x, z, 35, (e) => !e.tunnel && e.cls !== 0 && fits(e));
+    if (!ne) {
+      const any = City.nearestEdge(x, z, 35, (e) => !e.tunnel);
+      if (any && mode) return { ok: false, msg: mode === 'tram' ? 'Trams can\'t reach this street (too steep, or cut off).' : `${MODES[mode].name}es can't use this street (pedestrian zone, tram track, or cut off from the network).` };
+      return { ok: false, msg: 'Stops go on a street: click on one.' };
+    }
+    if (mode === 'tram' && !this.hasTram.require(ne.e) && !(planned && this.hasTramPlan.require(ne.e))) {
+      return { ok: false, msg: `No tram track on ${ne.e.name || 'this street'}${planned ? ' (built or planned)' : ''}: lay it first with the 🛤 Track tool (4).` };
+    }
+    const out = { ok: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z };
+    const near = this.stopNear(ne.x, ne.z, STOP_GAP);
+    if (near) return { ok: false, msg: `Too close to ${near.name}: keep stops ${STOP_GAP} m apart.`, stop: near };
+    out.name = this.nameFor(ne.e, ne.x, ne.z);
+    return out;
+  },
+  stopNear(x, z, r) {
+    let best = null, bd = r;
+    for (const s of this.stops.values()) { const d = Math.hypot(s.x - x, s.z - z); if (d < bd) { bd = d; best = s; } }
+    return best;
+  },
+  // name a stop after its street, and the nearest cross street or place if the street already has one
+  nameFor(e, x, z) {
+    let street = e.name;
+    if (!street) { const n = City.nearestEdge(x, z, 120, (q) => !!q.name); street = n ? n.e.name : City.map.name; }
+    const taken = (nm) => [...this.stops.values()].some((s) => s.name === nm);
+    if (!taken(street)) return street;
+    // nearest junction with a differently named street
+    let best = null, bd = 260;
+    for (const n of [e.a, e.b]) for (const j of n.adj) {
+      if (j.e.name && j.e.name !== street) { const d = Math.hypot(n.x - x, n.z - z); if (d < bd) { bd = d; best = j.e.name; } }
+    }
+    if (!best) {
+      for (const p of City.map.places) { const d = Math.hypot(p.x - x, p.z - z); if (d < bd + 200) { bd = d - 200; best = p.name; } }
+    }
+    let nm = best ? `${street} / ${best}` : street;
+    for (let k = 2; taken(nm); k++) nm = `${best ? `${street} / ${best}` : street} ${k}`;
+    return nm;
+  },
+  addStop(spot) {
+    const st = { id: this.nextStop++, x: spot.x, z: spot.z, y: spot.e.poly.at(spot.s).y, e: spot.e, s: spot.s, name: spot.name, platform: false,
+                 q: new Map(), board: 0, alight: 0, waitSum: 0, waitN: 0 };
+    this.stops.set(st.id, st);
+    this.changed();
+    return st;
+  },
+  linesAt(st) { return this.lines.filter((l) => l.stops.includes(st.id)); },
+  removeStop(st) { this.stops.delete(st.id); this.changed(); },
+
+  // ---------- lines ----------
+  // plan a line through these stops (existing stop objects or spots for new ones). Returns the routes and what must be built.
+  // opts.planned: may run on planned track (for plans); opts.layTrack: lay the track it needs (old saves)
+  hasFor(mode, opts = {}) { return mode !== 'tram' || opts.layTrack ? this.has : opts.planned ? this.hasTramPlan : this.hasTram; },
+  planLine(mode, refs, model, opts = {}) {
+    const has = this.hasFor(mode, opts);
+    const out = { ok: true, msg: null, mode, dirs: [], newStops: 0, platforms: 0, track: [], wire: [], trackLen: 0, wireLen: 0, cost: 0, len: 0 };
+    if (refs.length < 2) { out.ok = false; out.msg = 'A line needs at least two stops.'; return out; }
+    const pos = refs.map((r) => ({ e: r.e, s: r.s, x: r.x, z: r.z }));
+    const len = (r) => r.reduce((s, p) => s + Math.abs(p.s1 - p.s0), 0);
+    // skip = may leave out a middle stop whose leg would be a long detour (one-way streets): the line then
+    // serves it in one direction only, and takes a parallel street the other way, as real lines do
+    const legs = (order, skip) => {
+      const pieces = [], stopS = [0], kept = [order[0]];
+      for (let i = 0; i < order.length - 1;) {
+        const a = pos[order[i]];
+        let j = i + 1, r = City.route(mode, a, pos[order[j]], has);
+        if (skip) {
+          while (j < order.length - 1) {
+            const b = pos[order[j]], straight = Math.hypot(b.x - a.x, b.z - a.z);
+            if (r && len(r) <= Math.max(2.2 * straight, straight + 500)) break;
+            const r2 = City.route(mode, a, pos[order[j + 1]], has);
+            if (!r2) break;
+            const c = pos[order[j + 1]];
+            if (r && len(r2) > len(r)) break;          // skipping doesn't help
+            if (!r && len(r2) > 3 * Math.hypot(c.x - a.x, c.z - a.z) + 800) break;
+            j++; r = r2;
+          }
+        }
+        if (!r) return { fail: [order[i], order[j]] };
+        pieces.push(...r);
+        stopS.push(stopS[stopS.length - 1] + len(r));
+        kept.push(order[j]);
+        i = j;
+      }
+      return { pieces, stopS, kept };
+    };
+    const fwd = [...refs.keys()], back = [...fwd].reverse();
+    out.oneWay = [];
+    for (const order of [fwd, back]) {
+      const L = legs(order, order === back && mode !== 'tram');
+      if (L.fail) {
+        const nm = (i) => refs[i].name || 'the new stop';
+        out.ok = false;
+        out.msg = `No way for a ${MODES[mode].name.toLowerCase()} from ${nm(L.fail[0])} to ${nm(L.fail[1])}` +
+          (mode === 'tram' ? (opts.layTrack ? ' (trams can\'t use motorways or climb streets steeper than 8.5%).' : ' on track. Lay the track first with the 🛤 Track tool (4).') : ' (one-way streets and pedestrian zones count).');
+        return out;
+      }
+      if (order === back) for (const i of fwd) if (!L.kept.includes(i)) out.oneWay.push(refs[i]);
+      out.dirs.push(this.buildDir(L.pieces, L.stopS, L.kept.map((i) => refs[i]), mode));
+    }
+    out.len = out.dirs[0].len + out.dirs[1].len;
+    // what has to be built
+    const need = new Map();
+    for (const d of out.dirs) for (const p of d.spans) need.set(p.e.id, p.e);
+    if (mode === 'tram' && opts.layTrack) for (const e of need.values()) if (!this.has.track(e)) { out.track.push(e); out.trackLen += e.len; }
+    if (opts.planned) out.plannedTrack = mode === 'tram' && [...need.values()].some((e) => !this.has.track(e));
+    // trolleybuses and trams both run off overhead wire (in tunnels it's on the ceiling, no poles needed)
+    if (mode === 'trolley' || mode === 'tram') for (const e of need.values()) if (!this.has.wire(e)) { out.wire.push(e); out.wireLen += e.len; }
+    for (const r of refs) {
+      if (!r.id) out.newStops++;
+      if (mode === 'tram' && !r.platform) out.platforms++;
+    }
+    out.poleCost = out.wire.length ? OH.autoLayout(out.wire.map((e) => e.id), true) : 0;
+    out.cost = out.newStops * STOP_COST + out.platforms * PLATFORM_COST + out.trackLen * TRACK_COST + out.wireLen * WIRE_COST + out.poleCost;
+    return out;
+  },
+
+  // one direction of a line: the path as a polyline, the street pieces along it, stop positions, traffic lights
+  buildDir(pieces, stopS, stops, mode = 'bus') {
+    let pts = [];
+    const spans = [];
+    let s = 0;
+    for (const p of pieces) {
+      const pp = City.piecePoints(p.e, p.s0, p.s1);
+      const L = Math.abs(p.s1 - p.s0);
+      spans.push({ e: p.e, s0: s, s1: s + L, fwd: p.s1 >= p.s0 });
+      for (const q of pp) {
+        const last = pts[pts.length - 1];
+        if (!last || Math.hypot(last.x - q.x, last.z - q.z) > 0.05) pts.push(q);
+      }
+      s += L;
+    }
+    if (pts.length === 1) pts.push({ ...pts[0], x: pts[0].x + 0.1 });
+    // trams follow the rails closely: sample the path every 4 m so it can take the real track's curves
+    if (mode === 'tram') {
+      const dense = [pts[0]];
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i], n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 4));
+        for (let k = 1; k <= n; k++) dense.push({ x: lerp(a.x, b.x, k / n), y: lerp(a.y, b.y, k / n), z: lerp(a.z, b.z, k / n) });
+      }
+      pts = dense;
+    }
+    // offset the path to the right-hand side of the street: vehicles drive in their own lane
+    const off = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      let dx = b.x - a.x, dz = b.z - a.z; const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
+      // which street is this point on? use the span covering it
+      off.push({ x: pts[i].x, y: pts[i].y, z: pts[i].z, rx: -dz, rz: dx });
+    }
+    const center = new Polyline(pts), snapped = [];
+    for (let i = 0; i < off.length; i++) {
+      const sp = spans.find((q) => center.cum[i] <= q.s1 + 0.01) || spans[spans.length - 1];
+      if (mode === 'tram') {
+        // on the real track where the street has one: the track on the right, or a single track down the middle
+        if (sp.e.track0) {
+          const pr = City.trackPair(off[i].x, off[i].z, off[i].rz, -off[i].rx), t = pr && pr[1];
+          if (t) { off[i] = { x: t.x, y: off[i].y, z: t.z }; snapped[i] = true; continue; }
+        }
+        const o = sp.e.cls === TRAMWAY ? 0 : TRACK_GAP;
+        off[i] = { x: off[i].x + off[i].rx * o, y: off[i].y, z: off[i].z + off[i].rz * o };
+        continue;
+      }
+      const o = laneOffset(sp.e);
+      off[i] = { x: off[i].x + off[i].rx * o, y: off[i].y, z: off[i].z + off[i].rz * o };
+    }
+    // trams: a tram-only way is joined to the street at a junction node a little off its rails; a short stretch
+    // that found no track between two that did is that stub out to the node and back, which no tram drives
+    let cs = center.cum;
+    if (mode === 'tram') {
+      const keep = off.map(() => true);
+      for (let i = 0; i < off.length;) {
+        if (snapped[i]) { i++; continue; }
+        let j = i;
+        while (j < off.length && !snapped[j]) j++;
+        if (i > 0 && j < off.length && center.cum[j] - center.cum[i - 1] < 45) for (let q = i; q < j; q++) keep[q] = false;
+        i = j;
+      }
+      cs = center.cum.filter((_, i) => keep[i]);
+      off.splice(0, off.length, ...off.filter((_, i) => keep[i]));
+    }
+    // trams: even out the snapped path over ±8 m, so they glide between track positions as the wire does
+    if (mode === 'tram') {
+      const src = off.map((p) => ({ ...p }));
+      for (let i = 1; i < off.length - 1; i++) {
+        const r = Math.min(2, i, off.length - 1 - i);
+        let x = 0, z = 0;
+        for (let j = i - r; j <= i + r; j++) { x += src[j].x; z += src[j].z; }
+        off[i].x = x / (2 * r + 1); off[i].z = z / (2 * r + 1);
+      }
+    }
+    const poly = new Polyline(off);
+    // the offset path is a little longer or shorter on bends: map distances across
+    const k = center.len ? poly.len / center.len : 1;
+    let map = (v) => v * k;
+    if (mode === 'tram' && cs.length === poly.cum.length) map = (v) => {
+      if (v <= cs[0]) return 0;
+      let lo = 0, hi = cs.length - 1;
+      if (v >= cs[hi]) return poly.len;
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cs[m] <= v) lo = m; else hi = m; }
+      return lerp(poly.cum[lo], poly.cum[hi], (v - cs[lo]) / ((cs[hi] - cs[lo]) || 1));
+    };
+    for (const sp of spans) { sp.s0 = map(sp.s0); sp.s1 = map(sp.s1); }
+    const signals = [];
+    for (const sp of spans) {
+      const end = sp.fwd ? sp.e.b : sp.e.a;
+      if (end.signal && sp.s1 < poly.len - 5) signals.push(sp.s1);
+    }
+    const dir = { poly, center, spans, stops: stops.map((st, i) => ({ ref: st, s: Math.min(map(stopS[i]), poly.len) })), signals, len: poly.len };
+    return dir;
+  },
+
+  // free-flow running time from stop i to each later stop, including dwell: for journey planning
+  rideTimes(line, dir) {
+    const d = line.dirs[dir], T = VEHICLES[line.model], out = [0];
+    let t = 0;
+    for (let i = 1; i < d.stops.length; i++) {
+      const a = d.stops[i - 1].s, b = d.stops[i].s;
+      let tt = 0;
+      for (const sp of d.spans) {
+        const lo = Math.max(a, sp.s0), hi = Math.min(b, sp.s1);
+        if (hi > lo) tt += (hi - lo) / (this.spanSpeed(line, sp, 0.25) * 0.85);
+      }
+      t += tt + 18 + 10;            // dwell and pulling in and out
+      out.push(t);
+    }
+    void T;
+    return out;
+  },
+
+  // cruising speed on a span (m/s), with traffic `cong` 0..1
+  spanSpeed(line, sp, cong) {
+    const T = VEHICLES[line.model], e = sp.e;
+    let v = Math.min(T.vmax / 3.6, ROADS[e.cls][2] * (line.mode === 'tram' && e.cls >= 5 ? 1.25 : 1));
+    if (e.tramOnly || e.cls === TRAMWAY) v = T.vmax / 3.6;
+    if (line.mode === 'tram' && e.cls === PED) v = 5;
+    const traffic = ROADS[e.cls][3] * cong * (this.lane.has(e.id) ? 0.12 : 1) * (line.mode === 'tram' ? 0.65 : 1);
+    v *= 1 - traffic;
+    // climbing: diesel buses crawl up steep streets; electric vehicles barely notice
+    const rise = (sp.fwd ? 1 : -1) * e.rise / (e.len || 1);
+    if (rise > 0.03) v *= Math.max(0.45, 1 - (rise - 0.03) * (T.mode === 'bus' && T !== VEHICLES.ebus ? 6 : 2.5));
+    return Math.max(2, v);
+  },
+
+  addLine(plan, refs, model, count) {
+    const T = VEHICLES[model];
+    // build what's missing
+    const stops = refs.map((r) => r.id ? r : this.addStop(r));
+    if (plan.mode === 'tram') for (const s of stops) s.platform = true;
+    for (const e of plan.track) this.track.add(e.id);
+    this.addWire(plan.wire);
+    const used = new Set(this.lines.map((l) => l.color));
+    const color = LINE_COLORS.find((c) => !used.has(c)) || LINE_COLORS[this.nextLine % LINE_COLORS.length];
+    const sameMode = this.lines.filter((l) => l.mode === plan.mode).length;
+    const base = { tram: 1, trolley: 21, bus: 31 }[plan.mode];
+    let num = base + sameMode;
+    while (this.lines.some((l) => l.name === String(num))) num++;
+    const line = { id: this.nextLine++, name: String(num), color, mode: plan.mode, model, stops: stops.map((s) => s.id), n: count, offpeak: 0.6,
+                   vehicles: [], lastDep: [-1e9, -1e9], stats: Line.newStats() };
+    this.lines.push(line);
+    Line.route(line);
+    Line.setCount(line, count);
+    this.changed();
+    void T;
+    return line;
+  },
+
+  // lay tram track along these streets (whole streets; what's there already is skipped): returns the cost
+  trackCost(edges) { let c = 0; for (const e of new Set(edges)) if (!this.has.track(e)) c += e.len * TRACK_COST; return c; },
+  layTrack(edges) { for (const e of edges) if (!this.has.track(e)) this.track.add(e.id); this.changed(); },
+  // string new overhead wire along these streets, with poles laid out automatically
+  addWire(edges) {
+    const ids = edges.map((e) => e.id).filter((id) => !this.wire.has(id));
+    for (const id of ids) this.wire.add(id);
+    if (ids.length) OH.autoLayout(ids);
+    this.changed();
+  },
+  removeWire(e) { this.wire.delete(e.id); OH.poles.delete(e.id); OH.touch(); this.changed(); },
+
+  removeLine(line, refund = true) {
+    for (const v of line.vehicles) Game.dropRiders(v, 'line closed');
+    if (refund) Game.spend(-line.vehicles.length * VEHICLES[line.model].cost * SELL_BACK, 'sold');
+    for (const v of line.vehicles) Render.removeVehicle(v);
+    line.vehicles = [];
+    this.lines.splice(this.lines.indexOf(line), 1);
+    for (const st of this.stops.values()) st.q.delete(line.id * 2), st.q.delete(line.id * 2 + 1);
+    this.changed();
+  },
+
+  // what's on a street: lines, track, wires, lane
+  usersOf(e) { return this.lines.filter((l) => l.dirs.some((d) => d.spans.some((sp) => sp.e === e))); },
+
+  upkeep() {
+    let stops = 0, plat = 0, track = 0, wire = 0, lane = 0;
+    for (const s of this.stops.values()) { stops++; if (s.platform) plat++; }
+    for (const id of this.track) track += City.edges[id].len;
+    for (const id of this.wire) wire += City.edges[id].len;
+    for (const id of this.lane) lane += City.edges[id].len;
+    return { stops, plat, track, wire, lane,
+      total: stops * UPKEEP.stop + plat * UPKEEP.platform + track * UPKEEP.track + wire * UPKEEP.wire + lane * UPKEEP.lane };
+  },
+};
+
+// ---------- running a line ----------
+const Line = {
+  newStats() { return { riders: 0, revenue: 0, cost: 0, km: 0, loadSum: 0, loadN: 0, full: 0 }; },
+  // (re)compute both directions' paths from the line's stops
+  route(line) {
+    const refs = line.stops.map((id) => Net.stops.get(id));
+    const plan = Net.planLine(line.mode, refs, line.model);
+    if (!plan.ok) return false;
+    line.dirs = plan.dirs;
+    line.ride = [Net.rideTimes(line, 0), Net.rideTimes(line, 1)];
+    line.cycle = line.ride[0][line.ride[0].length - 1] + line.ride[1][line.ride[1].length - 1] + 2 * LAYOVER;
+    return true;
+  },
+  // vehicles that should be running now: all of them in the rush hours, fewer the rest of the day
+  target(line, t = Game.time) {
+    if (!Game.serviceHours(t) || line.down) return 0;
+    return Game.isPeak(t) ? line.n : Math.max(Math.min(1, line.n), Math.round(line.n * line.offpeak));
+  },
+  active(line) { return line.vehicles.filter((v) => v.state !== 'parked').length; },
+  headway(line, n = this.target(line)) { return n ? line.cycle / n : Infinity; },
+  setCount(line, n) {
+    const T = VEHICLES[line.model];
+    while (line.vehicles.length < n) {
+      const v = { id: Game.nextVeh++, line, model: line.model, dir: line.vehicles.length % 2, s: 0, v: 0, state: 'parked', timer: 0, next: 0,
+                  riders: new Map(), load: 0, hold: 0, sig: 0, km: 0 };
+      line.vehicles.push(v);
+    }
+    while (line.vehicles.length > n) {
+      // sell parked vehicles first, then the emptiest
+      line.vehicles.sort((a, b) => (b.state === 'parked') - (a.state === 'parked') || a.load - b.load);
+      const v = line.vehicles.shift();
+      Game.dropRiders(v, 'vehicle withdrawn');
+      Render.removeVehicle(v);
+    }
+    line.n = n;
+    void T;
+  },
+
+  // move every vehicle of the line by dt game seconds
+  update(line, dt) {
+    // no power: everything on the line stops, and the passengers find another way
+    const down = OH.lineDown(line);
+    if (down !== (line.down || null)) {
+      line.down = down;
+      Net.changed();                  // passengers plan their trips without (or again with) this line
+      if (down) {
+        UI.toast(`Line <b>${esc(line.name)}</b> has stopped: ${down}. Fix it with ⊥ Poles.`);
+        for (const v of line.vehicles) if (v.state !== 'parked') { Game.dropRiders(v, 'no power'); v.state = 'parked'; v.s = 0; v.next = 0; v.span = undefined; v.sig = 0; }
+      } else UI.toast(`Line <b>${esc(line.name)}</b> is running again.`);
+    }
+    if (down) return;
+    const want = this.target(line);
+    let active = this.active(line);
+    // wake parked vehicles when more are needed
+    if (active < want) {
+      for (const v of line.vehicles) {
+        if (active >= want) break;
+        if (v.state !== 'parked') continue;
+        v.state = 'layover'; v.s = 0; v.next = 0; v.sig = 0; v.v = 0; v.ready = Game.time; active++;
+      }
+    }
+    for (const v of line.vehicles) this.step(line, v, dt);
+  },
+
+  step(line, v, dt) {
+    if (v.state === 'parked') return;
+    const d = line.dirs[v.dir], T = VEHICLES[line.model];
+    if (v.state === 'layover') {
+      const head = this.headway(line);
+      if (this.active(line) > this.target(line) && v.load === 0) { v.state = 'parked'; return; }
+      if (Game.time >= Math.max(v.ready, line.lastDep[v.dir] + Math.min(head, 3600) * 0.92)) {
+        line.lastDep[v.dir] = Game.time;
+        v.state = 'dwell'; v.next = 0; v.timer = Game.serveStop(v, 0, true);
+      }
+      return;
+    }
+    if (v.state === 'dwell') {
+      v.timer -= dt;
+      if (v.timer > 0) return;
+      v.next++;
+      v.state = 'run';
+      if (v.next >= d.stops.length) { this.endOfDir(line, v); return; }
+    }
+    if (v.hold > 0) { v.hold -= dt; v.v = 0; return; }
+    // drive towards the next stop
+    const stopS = d.stops[v.next].s;
+    while (v.span === undefined || v.span >= d.spans.length || d.spans[v.span].s1 < v.s || d.spans[v.span].s0 > v.s) {
+      v.span = d.spans.findIndex((sp) => sp.s1 >= v.s);
+      if (v.span < 0) { v.span = d.spans.length - 1; break; }
+    }
+    const sp = d.spans[v.span];
+    let vt = Net.spanSpeed(line, sp, Game.congestion()) * Game.weatherSpeed(line.mode);
+    const brake = 1.1, gap = stopS - v.s;
+    vt = Math.min(vt, Math.sqrt(2 * brake * Math.max(0, gap)) + 0.4);
+    // keep a little behind the vehicle ahead on the same line
+    v.v = vt > v.v ? Math.min(vt, v.v + T.acc * dt) : vt;
+    const ds = Math.min(gap, v.v * dt);
+    v.s += ds; v.km += ds / 1000;
+    // traffic lights
+    while (v.sig < d.signals.length && d.signals[v.sig] <= v.s) {
+      const e = sp.e, pri = Net.lane.has(e.id) || line.mode === 'tram' && (e.tramOnly || e.cls >= 5);
+      if (Game.rand() < (pri ? 0.12 : 0.38)) v.hold = 4 + Game.rand() * (pri ? 10 : 30);
+      v.sig++;
+    }
+    if (gap - ds <= 0.05) {
+      v.s = stopS; v.v = 0;
+      const last = v.next === d.stops.length - 1;
+      const dwell = Game.serveStop(v, v.next, false, last);
+      if (dwell > 0 || last) { v.state = 'dwell'; v.timer = dwell; }
+      else { v.next++; if (v.next >= d.stops.length) this.endOfDir(line, v); }
+    }
+  },
+
+  endOfDir(line, v) {
+    Game.dropRiders(v, null);          // anyone still on board gets off at the end of the line
+    v.dir = 1 - v.dir; v.s = 0; v.next = 0; v.sig = 0; v.span = undefined; v.v = 0;
+    v.state = 'layover'; v.ready = Game.time + LAYOVER;
+  },
+};

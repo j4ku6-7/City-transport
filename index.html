@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>City Transport</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="view"></div>
+<div id="labels"></div>
+
+<div id="menu">
+  <div class="menu-inner">
+    <h1>City Transport</h1>
+    <p class="sub">Run the buses, trolleybuses and trams of a real city. Streets, buildings and hills from real map data.</p>
+    <p class="rules">Get people where they need to go and keep the books in the black. You lose if you're in debt for 3 days in a row, owe more than €150 000, or the city's trust in you falls below 15%. Progress saves automatically, and with the save server also under your player ID, so you can continue on another computer.</p>
+    <div id="cities"></div>
+    <div id="cloud" class="cloud">
+      <div class="cloud-head">
+        <span>☁ Your player ID</span>
+        <b id="cloud-id" class="cloud-id" title="Type this ID on another computer to continue there"></b>
+        <button id="cloud-copy" class="cloud-btn">Copy</button>
+      </div>
+      <div id="cloud-status" class="cloud-status"></div>
+      <form id="cloud-load-form" class="cloud-row">
+        <input id="cloud-other" placeholder="Player ID from another computer" maxlength="16" autocomplete="off" spellcheck="false">
+        <button class="cloud-btn">Load progress</button>
+      </form>
+      <form id="cloud-server-form" class="cloud-row" hidden>
+        <input id="cloud-server" placeholder="Save server, e.g. 192.168.1.20:8652" autocomplete="off" spellcheck="false">
+        <button class="cloud-btn">Connect</button>
+      </form>
+      <div id="cloud-result" class="panel" hidden></div>
+    </div>
+    <div class="import">
+      <button id="import-btn" class="import-btn">📂 Import save file</button>
+      <input type="file" id="import-file" accept=".json,application/json" hidden>
+      <span class="dim">Playing on another computer? Load a file you saved with 💾 in the game.</span>
+      <div id="import-result" class="panel" hidden></div>
+    </div>
+    <p class="foot">Map data © OpenStreetMap contributors (ODbL). Elevation: AWS Terrain Tiles (Mapzen / SRTM and others).</p>
+  </div>
+</div>
+
+<div id="hud" hidden>
+  <header id="topbar">
+    <span id="city-name"></span>
+    <span class="stat"><i>Money</i><b id="money"></b></span>
+    <span class="stat"><i>Time</i><b id="clock"></b></span>
+    <span class="stat"><i>Passengers today</i><b id="riders"></b></span>
+    <span class="stat"><i>Waiting · on board</i><b id="waiting"></b></span>
+    <span class="stat" title="Share of all trips in the city made by your buses and trams"><i>Transit share</i><b id="share"></b></span>
+    <span class="stat"><i>Happiness</i><b id="happy"></b></span>
+    <span class="stat" title="The city's trust in you. Moves each night towards how people liked their trips and how much of the city your stops reach."><i>Reputation</i><b id="rep"></b></span>
+    <span class="stat wide" id="weather-stat"><i>Weather · traffic</i><b id="weather"></b></span>
+    <span class="speed">
+      <button data-speed="0" title="Pause (Space)">❚❚</button>
+      <button data-speed="real" title="Real time: one second per second, to watch the vehicles (T)">Real</button>
+      <button data-speed="slow" title="Slow: ten seconds of game time per second">Slow</button>
+      <button data-speed="1" class="active">1×</button>
+      <button data-speed="2">2×</button>
+      <button data-speed="4">4×</button>
+    </span>
+    <button id="plans-btn" title="Your plans: price them and build them">📐 Plans<span id="plans-n"></span></button>
+    <button id="lines-btn" title="All your lines">📋 Lines</button>
+    <button id="fare-btn" title="Ticket price">🎫 <span id="fare-v"></span></button>
+    <span id="save-state" class="save-state"></span>
+    <button id="export-save" title="Download your progress as a file, to continue on another computer">💾 Save file</button>
+    <button id="to-menu" title="Back to city selection">Menu</button>
+  </header>
+
+  <nav id="tools">
+    <button data-tool="select" title="1"><span>✥</span>View</button>
+    <button data-tool="stop" title="2 · €2 000"><span>🚏</span>Stop</button>
+    <button data-tool="line" title="3 · draw a line through stops"><span>〰</span>Line</button>
+    <button data-tool="track" title="4 · lay tram track, €150 per metre of street"><span>🛤</span>Track</button>
+    <button data-tool="lane" title="5 · €25 per metre of street"><span>🟥</span>Priority lane</button>
+    <button data-tool="remove" title="6"><span>✕</span>Remove</button>
+    <button data-tool="poles" title="7 · edit the overhead wire's poles"><span>⊥</span>Poles</button>
+    <button id="plan-mode" class="toggle-btn plan-btn" title="Plan only: new track, lanes, stops and lines become free blueprints (L)"><span>📐</span>Plan only</button>
+    <button id="toggle-lines" class="toggle-btn active" title="Show line routes (R)"><span>🗺</span>Routes</button>
+    <button id="toggle-demand" class="toggle-btn" title="Where people live and work, and what your stops reach (P)"><span>👥</span>Demand</button>
+    <div class="legend" id="demand-legend" hidden>
+      <b>Demand map</b>
+      <div><i class="dot" style="background:#2f7de1"></i>Homes</div>
+      <div><i class="dot" style="background:#ff8a1f"></i>Jobs &amp; shops</div>
+      <div><i class="dot" style="background:#c04dff"></i>Schools</div>
+      <div><i class="dot" style="background:#2fae5a"></i>Sights &amp; hotels</div>
+      <div><i class="ring"></i>400 m around stops</div>
+    </div>
+    <div class="legend">
+      <div><i class="sw" style="background:#6f6e6c;border-top:2px solid #9a9ea4;border-bottom:2px solid #9a9ea4"></i>Tram track</div>
+      <div><i class="sw" style="background:#2b2b2b;height:2px"></i>Overhead wire</div>
+      <div><i class="sw" style="background:#b4483a"></i>Priority lane</div>
+    </div>
+  </nav>
+
+  <div id="line-types" class="side-panel" hidden></div>
+
+  <div id="line-panel" class="side-panel" hidden>
+    <div class="ph"><span id="lp-badge" class="badge"></span><input id="lp-name" maxlength="6" aria-label="Line number"><button id="lp-close" aria-label="Close">✕</button></div>
+    <div id="lp-type" class="dim"></div>
+    <div id="lp-route" class="small"></div>
+    <div id="lp-stats"></div>
+    <label class="slider">Vehicle <select id="lp-model" aria-label="Vehicle type"></select></label>
+    <div class="count-row"><span>Vehicles</span><button id="lp-minus">−</button><b id="lp-n"></b><button id="lp-plus">+</button><span id="lp-n-cost" class="dim small"></span></div>
+    <label class="slider">Outside rush hours <input type="range" id="lp-off" min="20" max="100" step="10"><span id="lp-off-v"></span></label>
+    <p class="dim small">Rush hours are 6:15–9:00 and 14:30–18:00. Fewer vehicles the rest of the day save drivers and energy.</p>
+    <div id="lp-color-row"><span class="small">Colour</span><div id="lp-colors"></div></div>
+    <button id="lp-poles" class="ghost-btn" hidden>⊥ Edit poles of the overhead wire</button>
+    <div class="btns"><button id="lp-edit" class="ghost">✎ Change stops</button><button id="lp-remove" class="ghost danger-btn">Remove line</button></div>
+  </div>
+
+  <div id="pole-panel" class="side-panel" hidden>
+    <b id="pe-title"></b>
+    <div id="pe-part" class="pp-nav" hidden>
+      <button id="pe-part-prev" title="Previous stretch of the line">◀</button>
+      <span id="pe-part-of" class="dim small"></span>
+      <button id="pe-part-next" title="Next stretch of the line">▶</button>
+    </div>
+    <p class="dim small">Click the wire to add a support. Drag one to move it along the street, + / − change the wire height (Shift: 0.5 m), Del removes it. The wire shows green where it's fine, orange where it's tight and red where it fails: lines over red wire can't run.</p>
+    <div class="pp-nav">
+      <button id="pe-prev" title="Previous support ( [ )">◀</button>
+      <span id="pe-count-of" class="dim">select a support</span>
+      <button id="pe-next" title="Next support ( ] )">▶</button>
+    </div>
+    <div id="pe-sel" hidden>
+      <label class="slider">Mount <select id="pe-type" aria-label="How the wire is held up"></select></label>
+      <label class="slider">Wire height <input type="range" id="pe-h" step="0.1"><span id="pe-h-v"></span></label>
+      <p id="pe-sel-note" class="small"></p>
+      <button id="pe-del" class="ghost-btn danger-btn">Remove support</button>
+    </div>
+    <div id="pe-issues"></div>
+    <div class="row"><span>Length</span><b id="pe-len"></b></div>
+    <div class="row"><span>Supports</span><b id="pe-count"></b></div>
+    <div class="row"><span>Cost of changes</span><b id="pe-cost"></b></div>
+    <div class="btns"><button id="pe-auto" class="ghost">Auto-place</button><button id="pe-cancel" class="ghost">Cancel</button><button id="pe-done">Done</button></div>
+  </div>
+
+  <div id="profile-dock" hidden>
+    <div class="pd-head"><b>Side view</b><span class="dim">Click to add a support at that wire height · drag one left/right to move it and up/down to change the height · right-click removes it</span></div>
+    <canvas id="profile"></canvas>
+  </div>
+
+  <div id="stop-panel" class="side-panel" hidden>
+    <div class="ph"><input id="sp-name" maxlength="40" aria-label="Stop name"><button id="sp-close" aria-label="Close">✕</button></div>
+    <div id="sp-info"></div>
+    <button id="sp-remove" class="ghost-btn danger-btn"></button>
+  </div>
+
+  <div id="plans-panel" class="side-panel" hidden>
+    <div class="ph"><b>📐 Plans</b><button id="pp-close" aria-label="Close">✕</button></div>
+    <div id="pp-body"></div>
+  </div>
+  <div id="lines-panel" class="side-panel" hidden>
+    <div class="ph"><b>Lines</b><button id="lsp-close" aria-label="Close">✕</button></div>
+    <div id="lsp-body"></div>
+  </div>
+
+  <div id="fare-panel" class="side-panel" hidden>
+    <div class="ph"><b>Ticket price</b><button id="fp-close" aria-label="Close">✕</button></div>
+    <label class="slider">Single ticket <input type="range" id="fare" min="0.4" max="3" step="0.1"><span id="fare-val"></span></label>
+    <p class="small">One ticket covers the whole trip, changes included. On top of it the city pays you <b>€1.40</b> for every passenger.</p>
+    <p class="dim small">Cheaper tickets win people from their cars; dearer ones bring in more per ride. Tourists hardly care about the price, locals do.</p>
+  </div>
+
+  <div id="hintbar" hidden><span id="hint"></span><button id="finish-line" hidden>Finish line ⏎</button></div>
+  <div id="tooltip" hidden></div>
+  <div id="toasts"></div>
+  <div id="danger" hidden></div>
+
+  <div id="summary" hidden>
+    <div class="panel wide-panel">
+      <h2 id="sum-title"></h2>
+      <div id="sum-body"></div>
+      <button id="next-day">Start next day</button>
+    </div>
+  </div>
+  <div id="gameover" hidden>
+    <div class="panel">
+      <h2>Game over</h2>
+      <p id="over-reason"></p>
+      <div id="over-body"></div>
+      <div class="btns"><button id="over-retry">Try again</button><button id="over-menu" class="ghost">Menu</button></div>
+    </div>
+  </div>
+  <div id="confirm" hidden>
+    <div class="panel">
+      <h2 id="confirm-title"></h2>
+      <div id="confirm-body"></div>
+      <div class="btns"><button id="confirm-ok">OK</button><button id="confirm-cancel" class="ghost">Cancel</button></div>
+    </div>
+  </div>
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
+<script src="data/zilina.js"></script>
+<script src="data/kosice.js"></script>
+<script src="data/innsbruck.js"></script>
+<script src="data/praha.js"></script>
+<script src="js/util.js"></script>
+<script src="js/labels.js"></script>
+<script src="js/terrain.js"></script>
+<script src="js/city.js"></script>
+<script src="js/overhead.js"></script>
+<script src="js/transit.js"></script>
+<script src="js/render.js"></script>
+<script src="js/game.js"></script>
+<script src="js/main.js"></script>
+<script src="js/poles.js"></script>
+<script src="js/plans.js"></script>
+</body>
+</html>
