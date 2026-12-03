@@ -685,10 +685,17 @@ const City = {
     const PAVE = 0xb5afa5, KERB = 0x9d988f, PAVING = 0xb9ad9a, SHOULDER = 0x8f8c86, CONCRETE = 0x9a958c;
     // everything with vertex colours, by rank: side streets, streets and main roads each in their own mesh, so
     // where they overlap at a junction the bigger road is always drawn on top and runs straight through
-    const RANKS = [{ P: [], C: [], I: [] }, { P: [], C: [], I: [] }, { P: [], C: [], I: [] }];
+    // (and by tile, so the distant ones can be left out: see Lod)
+    const tiles = new Map();
+    let RANKS, M, B;
+    const useTile = (x, z) => {
+      const k = Lod.tileOf(x, z);
+      let t = tiles.get(k);
+      if (!t) tiles.set(k, t = { R: [{ P: [], C: [], I: [] }, { P: [], C: [], I: [] }, { P: [], C: [], I: [] }], M: { P: [], I: [] } });
+      RANKS = t.R; M = t.M; B = RANKS[0];            // M: lane markings
+    };
+    useTile(0, 0);
     const rank = (cls) => (cls <= 3 ? 2 : cls <= 6 ? 1 : 0);
-    let B = RANKS[0];
-    const M = { P: [], I: [] };                            // lane markings
     const piers = [];
     const col = new THREE.Color();
     const push = (x, y, z) => { B.P.push(x, y, z); B.C.push(col.r, col.g, col.b); };
@@ -799,10 +806,26 @@ const City = {
         trim.set(key(a.e, a.atA), a.t);
       }
       // the junction surface: round the trimmed ends in order, in the biggest street's surface
+      // (corners where the strips really end, on a curving street too; between two neighbours, the point where
+      // their kerbs meet, so the surface doesn't cut across the ground in the wedge between them)
       const ring = [];
       for (const a of arms) {
-        const px = n.x + a.ux * a.t, pz = n.z + a.uz * a.t, s = a.atA ? a.t : a.e.len - a.t;
-        for (const sd of [-1, 1]) { const x = px - a.uz * a.w * sd, z = pz + a.ux * a.w * sd; ring.push({ x, z, y: ground(a.e, x, z, s) + 0.15 }); }
+        const s = a.atA ? a.t : a.e.len - a.t, q = a.e.poly.at(s), ox = a.atA ? q.dx : -q.dx, oz = a.atA ? q.dz : -q.dz;
+        a.c = [-1, 1].map((sd) => ({ x: q.x - oz * a.w * sd, z: q.z + ox * a.w * sd, ox, oz }));
+      }
+      for (let i = 0; i < m; i++) {
+        const a = arms[i], b = arms[(i + 1) % m];
+        for (const p of a.c) ring.push({ x: p.x, z: p.z, y: ground(a.e, p.x, p.z, a.atA ? a.t : a.e.len - a.t) + 0.15 });
+        if (m < 2 || b === a) continue;
+        // kerb lines back from a's left corner and b's right corner towards the node: Ca - s·oa = Cb - r·ob
+        const A = a.c[1], Bc = b.c[0], den = -A.ox * Bc.oz + A.oz * Bc.ox;
+        if (Math.abs(den) < 0.05) continue;
+        const dx = Bc.x - A.x, dz = Bc.z - A.z;
+        const sA = (dx * Bc.oz - Bc.ox * dz) / den, rB = (A.oz * dx - A.ox * dz) / den;
+        if (sA > 0.3 && rB > 0.3 && sA < a.t && rB < b.t) {
+          const x = A.x - A.ox * sA, z = A.z - A.oz * sA;
+          ring.push({ x, z, y: (a.e.bridge || b.e.bridge) ? ground(a.e, x, z, a.atA ? a.t - sA : a.e.len - a.t + sA) + 0.15 : Terrain.height(x, z) + 0.15 });
+        }
       }
       const top = arms.reduce((p, a) => (a.e.cls < p.cls ? a.e : p), arms[0].e);
       const cy = ring.reduce((p, q) => p + q.y, 0) / ring.length;
@@ -829,6 +852,7 @@ const City = {
 
     for (const e of this.edges) {
       if (!road(e)) continue;
+      { const q = e.poly.at(e.len / 2); useTile(q.x, q.z); }
       B = RANKS[rank(e.cls)];
       const L = lift(e.cls), w = e.width / 2, ped = e.cls === PED;
       const ta = trim.get(key(e, true)) || 0, tb = trim.get(key(e, false)) || 0;
@@ -894,6 +918,7 @@ const City = {
     };
     const otherTrack = (t, x, z) => tb.some((u) => u !== t && u.pts.some((p, i) => i && segDist(x, z, u.pts[i - 1], p) < 1.2));
     for (const t of tb) {
+      { const q = t.pts[t.pts.length >> 1]; useTile(q.x, q.z); B = RANKS[0]; }
       const all = Render.densify(t.pts, 4, true);
       const onDeck = all.map((p) => { const r = this.nearestEdge(p.x, p.z, 14, (e) => e.bridge && !e.tunnel); return !!r && r.d < r.e.width / 2 + 1.5; });
       for (let i = 0; i < all.length;) {
@@ -908,7 +933,7 @@ const City = {
       }
     }
     // the junction surfaces
-    for (const j of junctions) { B = RANKS[rank(j.top.cls)]; fan(j.c, j.ring, ASPHALT[j.top.cls] ?? ASPHALT[6]); }
+    for (const j of junctions) { useTile(j.c.x, j.c.z); B = RANKS[rank(j.top.cls)]; fan(j.c, j.ring, ASPHALT[j.top.cls] ?? ASPHALT[6]); }
 
     const grp = new THREE.Group();
     const geo = (P, C, I) => {
@@ -919,8 +944,15 @@ const City = {
       return g;
     };
     const off = (f, u) => ({ polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: u });
-    RANKS.forEach((R, r) => { if (R.P.length) grp.add(new THREE.Mesh(geo(R.P, R.C, R.I), new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-2 - r, -4 - 2 * r) }))); });
-    if (M.P.length) grp.add(new THREE.Mesh(geo(M.P, null, M.I), new THREE.MeshLambertMaterial({ color: 0xe8e6df, ...off(-5, -10) })));
+    const rankMat = [0, 1, 2].map((r) => new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-2 - r, -4 - 2 * r) }));
+    const markMat = new THREE.MeshLambertMaterial({ color: 0xe8e6df, ...off(-5, -10) });
+    for (const [k, t] of tiles) {
+      const c = Lod.tileCentre(k), tg = new THREE.Group();
+      t.R.forEach((R, r) => { if (R.P.length) tg.add(new THREE.Mesh(geo(R.P, R.C, R.I), rankMat[r])); });
+      if (!tg.children.length) continue;
+      grp.add(tg); Lod.add(tg, c.x, c.z, 7000);                       // streets: out to 7 km (then the ground map)
+      if (t.M.P.length) { const mk = new THREE.Mesh(geo(t.M.P, null, t.M.I), markMat); grp.add(mk); Lod.add(mk, c.x, c.z, 1500); }
+    }
     if (piers.length) {
       const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshLambertMaterial({ color: CONCRETE }), piers.length);
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
@@ -933,7 +965,8 @@ const City = {
 
   // ---------- 3D buildings ----------
   buildBuildings() {
-    const m = this.map, rnd = mulberry32(7), pos = [], nor = [], col = [];
+    const m = this.map, rnd = mulberry32(7), buckets = new Map();
+    let pos, nor, col;
     const c = new THREE.Color(), roofC = new THREE.Color(), tile = new THREE.Color(0xa65a44), grey = new THREE.Color(0x8f9296);
     const red = { zilina: 0.45, kosice: 0.45, praha: 0.6, innsbruck: 0.25 }[m.key] ?? 0.35;
     for (const b of m.buildings) {
@@ -946,6 +979,10 @@ const City = {
         const y = Terrain.height(p.x, p.z); gy += y; gmin = Math.min(gmin, y);
       }
       A /= 2; gy /= n;
+      // into its tile's mesh: small buildings and big ones apart (the small are left out sooner with distance)
+      { const small = Math.abs(A) < 250 && h < 12, k = Lod.tileOf(P[0].x, P[0].z) + (small ? 's' : 'b');
+        let bk = buckets.get(k); if (!bk) buckets.set(k, bk = { pos: [], nor: [], col: [], small, tile: Lod.tileOf(P[0].x, P[0].z) });
+        pos = bk.pos; nor = bk.nor; col = bk.col; }
       const top = gy + h, base = gmin - 1.5, sgn = A > 0 ? 1 : -1;
       const v = 0.94 + rnd() * 0.1;
       c.setHex(BCOLORS[cls] || BCOLORS.none).multiplyScalar(v);
@@ -973,13 +1010,17 @@ const City = {
         for (const p of (up ? [a, bb, cc] : [a, cc, bb])) { pos.push(p.x, top, p.z); nor.push(0, 1, 0); col.push(roofC.r, roofC.g, roofC.b); }
       }
     }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true }));
-    mesh.name = 'buildings';
-    return mesh;
+    const grp = new THREE.Group(), mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    for (const bk of buckets.values()) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(bk.pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(bk.nor, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(bk.col, 3));
+      const mesh = new THREE.Mesh(g, mat), c = Lod.tileCentre(bk.tile);
+      grp.add(mesh); Lod.add(mesh, c.x, c.z, bk.small ? 2500 : 12000);
+    }
+    grp.name = 'buildings';
+    return grp;
   },
 
   // ---------- trees in parks and woods ----------
