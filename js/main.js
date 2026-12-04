@@ -235,6 +235,7 @@ const App = {
     const map = window.CITY_MAPS[key];
     Cloud.playing = key;
     $('#menu').hidden = true; $('#hud').hidden = false;
+    Lod.reset();
     Terrain.load(map);
     City.load(map);
     City.buildDemand();
@@ -1034,6 +1035,7 @@ const App = {
     Render.updatePeople(dt);
     this.drawDemand();
     this.updateDetail();
+    { const D = this.detail; Lod.update(this.camera, D.mesh && D.mesh.visible ? { x0: D.x0, z0: D.z0, x1: D.x0 + D.size, z1: D.z0 + D.size } : null); }
     this.drawPlans();
     this.lighting(dt);
     this.updateCamera(dt);

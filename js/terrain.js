@@ -146,38 +146,101 @@ const Terrain = {
     return h3 + (g(a, b + 1) - h3) * (1 - tx) + (g(a + 1, b) - h3) * (1 - tz);
   },
 
-  // the ground surface over cells i0..i1-1, j0..j1-1 (refined cells with their fine points); uv(x, z) -> [u, v]
-  surface(i0, j0, i1, j1, uv) {
-    const nx = this.nx, c = this.cell, F = this.F, fc = c / F, w = i1 - i0 + 1;
+  // the ground surface over cells i0..i1-1, j0..j1-1 (refined cells with their fine points); uv(x, z) -> [u, v].
+  // step > 1: only every step-th grid point, for far away (and no refined cells); plain: no refined cells.
+  // skirt: a strip hanging that far down round the edge, to hide the cracks where it meets a piece drawn coarser or finer
+  surface(i0, j0, i1, j1, uv, { step = 1, plain = false, skirt = 0 } = {}) {
+    const nx = this.nx, c = this.cell, F = this.F, fc = c / F;
     const pos = [], tex = [], nor = [], idx = [];
     const normal = (x, z, e) => {
       const dx = (this.height(x + e, z) - this.height(x - e, z)) / (2 * e), dz = (this.height(x, z + e) - this.height(x, z - e)) / (2 * e);
       const l = Math.hypot(dx, 1, dz); return [-dx / l, 1 / l, -dz / l];
     };
     const add = (x, y, z, n) => { pos.push(x, y, z); const t = uv(x, z); tex.push(t[0], t[1]); nor.push(n[0], n[1], n[2]); return pos.length / 3 - 1; };
-    // plain grid points
-    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) add(i * c, this.H[j * nx + i], j * c, normal(i * c, j * c, c));
-    const fineIdx = new Map();
+    // plain grid points (every step-th, and always the last)
+    const cols = [], rows = [];
+    for (let i = i0; i < i1; i += step) cols.push(i); cols.push(i1);
+    for (let j = j0; j < j1; j += step) rows.push(j); rows.push(j1);
+    const w = cols.length, H = this.H, nz = this.nz, n3 = [0, 0, 0];
+    // normals straight from the grids (the slope between the neighbours either side)
+    const gridNormal = (i, j) => {
+      const ia = Math.max(0, i - step), ib = Math.min(nx - 1, i + step), ja = Math.max(0, j - step), jb = Math.min(nz - 1, j + step);
+      const dx = (H[j * nx + ib] - H[j * nx + ia]) / ((ib - ia) * c), dz = (H[jb * nx + i] - H[ja * nx + i]) / ((jb - ja) * c);
+      const l = Math.hypot(dx, 1, dz); n3[0] = -dx / l; n3[1] = 1 / l; n3[2] = -dz / l; return n3;
+    };
+    for (const j of rows) for (const i of cols) add(i * c, H[j * nx + i], j * c, gridNormal(i, j));
+    const fine = step === 1 && !plain && this.R;
+    // the tile's fine points in flat arrays (one row and column of margin): heights, and their vertex once added
+    const fmap = this.fine, fnx = this.fnx, LW = (i1 - i0) * F + 3, LH = (j1 - j0) * F + 3, fi0 = i0 * F - 1, fj0 = j0 * F - 1;
+    let lh = null, li = null;
+    if (fine) {
+      lh = new Float32Array(LW * LH).fill(NaN); li = new Int32Array(LW * LH).fill(-1);
+      for (let j = Math.max(0, j0 - 1); j < Math.min(nz - 1, j1 + 1); j++) for (let i = Math.max(0, i0 - 1); i < Math.min(nx - 1, i1 + 1); i++) {
+        if (!this.R[j * (nx - 1) + i]) continue;
+        for (let b = 0; b <= F; b++) for (let a = 0; a <= F; a++) {
+          const fi = i * F + a, fj = j * F + b, li2 = fi - fi0, lj2 = fj - fj0;
+          if (li2 >= 0 && lj2 >= 0 && li2 < LW && lj2 < LH) lh[lj2 * LW + li2] = fmap.get(fj * fnx + fi);
+        }
+      }
+    }
+    const fh = (fi, fj) => { const h = lh[(fj - fj0) * LW + fi - fi0]; return h === h ? h : this.height(fi * fc, fj * fc); };
     const fv = (fi, fj) => {
-      const id = fj * this.fnx + fi;
-      let v = fineIdx.get(id);
-      if (v === undefined) {
-        const x = fi * fc, z = fj * fc;
-        v = add(x, this.fine.get(id), z, normal(x, z, this.fixed.has(id) ? c : fc));
-        fineIdx.set(id, v);
+      const k = (fj - fj0) * LW + fi - fi0;
+      let v = li[k];
+      if (v < 0) {
+        const x = fi * fc, z = fj * fc, id = fj * fnx + fi;
+        let n;
+        if (this.fixed.has(id)) n = normal(x, z, c);
+        else {
+          const dx = (fh(fi + 1, fj) - fh(fi - 1, fj)) / (2 * fc), dz = (fh(fi, fj + 1) - fh(fi, fj - 1)) / (2 * fc), l = Math.hypot(dx, 1, dz);
+          n3[0] = -dx / l; n3[1] = 1 / l; n3[2] = -dz / l; n = n3;
+        }
+        v = li[k] = add(x, lh[k], z, n);
       }
       return v;
     };
-    for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) {
-      if (this.R && this.R[j * (nx - 1) + i]) {
+    for (let r = 0; r < rows.length - 1; r++) for (let q = 0; q < w - 1; q++) {
+      const i = cols[q], j = rows[r];
+      if (fine && this.R[j * (nx - 1) + i]) {
         for (let b = 0; b < F; b++) for (let a = 0; a < F; a++) {
           const fi = i * F + a, fj = j * F + b;
-          const p = fv(fi, fj), q = fv(fi + 1, fj), d = fv(fi, fj + 1), e = fv(fi + 1, fj + 1);
-          idx.push(p, d, q, q, d, e);
+          const p = fv(fi, fj), q2 = fv(fi + 1, fj), d = fv(fi, fj + 1), e = fv(fi + 1, fj + 1);
+          idx.push(p, d, q2, q2, d, e);
         }
       } else {
-        const a = (j - j0) * w + (i - i0), b = a + 1, d = a + w, e = d + 1;
+        const a = r * w + q, b = a + 1, d = a + w, e = d + 1;
         idx.push(a, d, b, b, d, e);
+      }
+    }
+    if (skirt) {
+      // the edge as drawn: plain points, and the fine points along refined cells' outer sides
+      const F2 = fine ? F : 1;
+      const edgePt = (gi, gj) => {                 // (gi, gj) in fine units: the fine vertex there, else the plain one, else none
+        const v = li[(gj - fj0) * LW + gi - fi0];
+        if (v >= 0) return v;
+        if (gi % F === 0 && gj % F === 0) return (gj / F - j0) * w + (gi / F - i0);
+        return undefined;
+      };
+      const ring = [];
+      const side = (list) => { for (const v of list) if (v !== undefined && ring[ring.length - 1] !== v) ring.push(v); };
+      if (F2 === 1) {
+        const h = rows.length - 1, top = cols.map((_, q) => q), bot = cols.map((_, q) => h * w + q);
+        side(top); side(rows.map((_, r) => r * w + w - 1)); side(bot.reverse()); side(rows.map((_, r) => r * w).reverse());
+      } else {
+        const run = (n0, n1) => { const a = []; for (let k = n0 * F; k <= n1 * F; k++) a.push(k); return a; };
+        side(run(i0, i1).map((g) => edgePt(g, j0 * F)));
+        side(run(j0, j1).map((g) => edgePt(i1 * F, g)));
+        side(run(i0, i1).reverse().map((g) => edgePt(g, j1 * F)));
+        side(run(j0, j1).reverse().map((g) => edgePt(i0 * F, g)));
+      }
+      const low = ring.map((v) => {
+        const k = pos.length / 3;
+        pos.push(pos[3 * v], pos[3 * v + 1] - skirt, pos[3 * v + 2]); tex.push(tex[2 * v], tex[2 * v + 1]); nor.push(nor[3 * v], nor[3 * v + 1], nor[3 * v + 2]);
+        return k;
+      });
+      for (let k = 0; k < ring.length; k++) {
+        const a = ring[k], b = ring[(k + 1) % ring.length], la = low[k], lb = low[(k + 1) % ring.length];
+        idx.push(a, la, b, b, la, lb, a, b, la, b, lb, la);      // both faces: it's seen from whichever side the crack is on
       }
     }
     const g = new THREE.BufferGeometry();
@@ -188,14 +251,65 @@ const Terrain = {
     return g;
   },
 
-  // the ground, textured with the city map drawn by City.groundCanvas()
+  // ---------- the ground, in tiles drawn finer the closer they are ----------
+  // Each Lod.TILE-metre tile is drawn at one of three levels: 0 every 4th grid point (40 m), 1 the plain grid,
+  // 2 the grid with its refined 2.5 m cells. Level 0 of every tile is built at load; the finer ones the first
+  // time the camera comes near, a few milliseconds' worth per frame, nearest first.
+  NEAR: 2200, MID: 7500,           // metres from the camera: level 2 within NEAR, level 1 within MID
   buildMesh(texture) {
-    const W = (this.nx - 1) * this.cell, D = (this.nz - 1) * this.cell;
-    const g = this.surface(0, 0, this.nx - 1, this.nz - 1, (x, z) => [x / W, 1 - z / D]);
-    this.geometry = g;
-    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: texture }));
-    m.name = 'ground';
-    return m;
+    const W = this.W, D = this.D, c = this.cell, T = Math.round(Lod.TILE / c);
+    this.uv = (x, z) => [x / W, 1 - z / D];
+    this.material = new THREE.MeshLambertMaterial({ map: texture });
+    const grp = new THREE.Group();
+    grp.name = 'ground';
+    this.tiles = [];
+    for (let j0 = 0; j0 < this.nz - 1; j0 += T) for (let i0 = 0; i0 < this.nx - 1; i0 += T) {
+      const i1 = Math.min(this.nx - 1, i0 + T), j1 = Math.min(this.nz - 1, j0 + T);
+      // how far the 40 m drawing strays from the grid along the tile's sides: its skirt hangs that far and more
+      let dev = 0, ysum = 0, yn = 0;
+      for (let i = i0; i <= i1; i++) for (const j of [j0, j1]) {
+        const a = i0 + Math.floor((i - i0) / 4) * 4, b = Math.min(i1, a + 4), t = b > a ? (i - a) / (b - a) : 0;
+        dev = Math.max(dev, Math.abs(this.H[j * this.nx + i] - lerp(this.H[j * this.nx + a], this.H[j * this.nx + b], t)));
+      }
+      for (let j = j0; j <= j1; j++) for (const i of [i0, i1]) {
+        const a = j0 + Math.floor((j - j0) / 4) * 4, b = Math.min(j1, a + 4), t = b > a ? (j - a) / (b - a) : 0;
+        dev = Math.max(dev, Math.abs(this.H[j * this.nx + i] - lerp(this.H[a * this.nx + i], this.H[b * this.nx + i], t)));
+      }
+      for (let j = j0; j <= j1; j += 4) for (let i = i0; i <= i1; i += 4) { ysum += this.H[j * this.nx + i]; yn++; }
+      const t = { i0, j0, i1, j1, x: (i0 + i1) / 2 * c, z: (j0 + j1) / 2 * c, y: ysum / yn, r: Math.hypot(i1 - i0, j1 - j0) * c / 2,
+        skirt: dev + 12, geo: [null, null, null], level: 0, over: null, refined: false };
+      for (let j = j0; j < j1 && !t.refined; j++) for (let i = i0; i < i1; i++) if (this.R[j * (this.nx - 1) + i]) { t.refined = true; break; }
+      t.geo[0] = this.tileGeometry(t, 0);
+      t.mesh = new THREE.Mesh(t.geo[0], this.material);
+      grp.add(t.mesh); this.tiles.push(t);
+    }
+    this.lodPending = true;
+    return grp;
+  },
+  tileGeometry(t, level) {
+    return this.surface(t.i0, t.j0, t.i1, t.j1, this.uv, { step: level ? 1 : 4, plain: level < 2, skirt: t.skirt });
+  },
+  // the level each tile should be at for a camera at c; rect: a box of the map that must be drawn at full detail
+  updateLod(c, rect) {
+    if (!this.tiles) return;
+    const t0 = performance.now(), cs = this.cell;
+    const list = this.tiles.map((t) => ({ t, d: Lod.dist(t, c) })).sort((a, b) => a.d - b.d);
+    this.lodPending = false;
+    for (const { t, d } of list) {
+      let want = d < this.NEAR ? 2 : d < this.MID ? 1 : 0;
+      if (rect && t.i0 * cs < rect.x1 && t.i1 * cs > rect.x0 && t.j0 * cs < rect.z1 && t.j1 * cs > rect.z0) want = 2;
+      if (want === 2 && !t.refined) want = 1;
+      if (!t.geo[want]) {
+        if (performance.now() - t0 < 10) t.geo[want] = this.tileGeometry(t, want);
+        else this.lodPending = true;
+      }
+      // the finest built level up to the one wanted (a coarser one till the finer is ready)
+      let l = want; while (!t.geo[l]) l--;
+      if (l !== t.level) { t.level = l; t.mesh.geometry = t.geo[l]; if (t.over) t.over.geometry = t.geo[l]; }
+      // let go of detail well out of range (a little past where it's wanted, so it isn't rebuilt back and forth)
+      if (t.geo[2] && l < 2 && d > this.NEAR * 1.6 && !(rect && want === 2)) { t.geo[2].dispose(); t.geo[2] = null; }
+      if (t.geo[1] && l < 1 && d > this.MID * 1.3) { t.geo[1].dispose(); t.geo[1] = null; }
+    }
   },
 
   // a square piece of the ground surface, (x0, z0) to (x0 + size, z0 + size), with its own 0..1 texture coordinates
@@ -207,10 +321,11 @@ const Terrain = {
 
   // the same surface, for a see-through overlay (demand map)
   overlayMesh(texture) {
-    const m = new THREE.Mesh(this.geometry, new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
-    m.renderOrder = 2;
-    return m;
+    const mat = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    const grp = new THREE.Group();
+    for (const t of this.tiles) { t.over = new THREE.Mesh(t.mesh.geometry, mat); t.over.renderOrder = 2; grp.add(t.over); }
+    return grp;
   },
 
   // walls round the edge of the map, so it looks like a model on a table

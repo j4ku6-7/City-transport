@@ -1050,23 +1050,35 @@ const City = {
       }
       if (pts.length > 3 * 60000) break;
     }
-    const n = pts.length / 3;
+    // one instanced mesh per tile, left out beyond a few km
     const geo = new THREE.IcosahedronGeometry(1, 0);
     geo.translate(0, 1, 0);
-    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color: 0xffffff }), n);
-    const M = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
-    for (let i = 0; i < n; i++) {
-      const x = pts[3 * i], z = pts[3 * i + 1], forest = pts[3 * i + 2];
-      const r = 2.6 + rnd() * 2.6;
-      s.set(r, r * (1.1 + rnd() * 0.6), r); p.set(x, Terrain.height(x, z) + 1.2, z);
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6.28);
-      M.compose(p, q, s); mesh.setMatrixAt(i, M);
-      c.setHSL(0.24 + rnd() * 0.08, 0.38 + rnd() * 0.2, (forest ? 0.3 : 0.36) + rnd() * 0.1);
-      mesh.setColorAt(i, c);
+    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff }), byTile = new Map();
+    for (let i = 0; i < pts.length; i += 3) {
+      const k = Lod.tileOf(pts[i], pts[i + 1]);
+      if (!byTile.has(k)) byTile.set(k, []);
+      byTile.get(k).push(i);
     }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    return mesh;
+    const grp = new THREE.Group();
+    const M = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color(), Y = new THREE.Vector3(0, 1, 0);
+    for (const [k, list] of byTile) {
+      const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+      list.forEach((i, n) => {
+        const x = pts[i], z = pts[i + 1], forest = pts[i + 2];
+        const r = 2.6 + rnd() * 2.6;
+        s.set(r, r * (1.1 + rnd() * 0.6), r); p.set(x, Terrain.height(x, z) + 1.2, z);
+        q.setFromAxisAngle(Y, rnd() * 6.28);
+        M.compose(p, q, s); mesh.setMatrixAt(n, M);
+        c.setHSL(0.24 + rnd() * 0.08, 0.38 + rnd() * 0.2, (forest ? 0.3 : 0.36) + rnd() * 0.1);
+        mesh.setColorAt(n, c);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      const ct = Lod.tileCentre(k);
+      grp.add(mesh); Lod.add(mesh, ct.x, ct.z, 3500);
+    }
+    grp.name = 'trees';
+    return grp;
   },
 
   // ---------- who lives and works where ----------
