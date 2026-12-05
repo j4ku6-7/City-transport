@@ -56,6 +56,7 @@ const City = {
     this.indexEdges();
     this.markMain();                  // after the bridges have their real gradients
     this.loadTrams();
+    this.loadRailBridges();
   },
   // heights along a street: bridges and tunnels straight between their ends (bridges are shaped later), everything
   // else on the ground; its length, steepest stretch (sampled every ~10 m) and rise
@@ -103,7 +104,7 @@ const City = {
       }
     };
     for (const [w, f] of m.waterLines || []) addLine(f, w >= 10 ? 'river' : 'creek', w / 2 + 1.5);
-    for (const [, f] of m.rails || []) addLine(f, 'rail', 3.5);
+    for (const [fl, f] of m.rails || []) if (!(fl & 4)) addLine(f, 'rail', 3.5);        // (not one up on a bridge)
     for (const [fl, f] of m.trams || []) if (!(fl & 6)) addLine(f, 'tram', 2.5);
     const polys = (m.water || []).map(([, ...rings]) => {
       const R = rings.map((f) => { const a = []; for (let i = 0; i < f.length; i += 2) a.push(f[i] / 10, f[i + 1] / 10); return a; });
@@ -404,6 +405,58 @@ const City = {
       return t;
     });
   },
+  // ---------- railway bridges ----------
+  // each its own deck from abutment to abutment, a point every ~2 m, lifted where it has to clear something
+  // (a railway climbs gently: 2.5 % at most, unless its ends leave no other way)
+  loadRailBridges() {
+    // an end's height: the embankment it stands on (the ground model has the bridge taken out, and drops away
+    // right at the abutment), so the highest ground within 8 m on along the line
+    const end = (p, q) => {
+      const l = Math.hypot(p.x - q.x, p.z - q.z) || 1, ux = (p.x - q.x) / l, uz = (p.z - q.z) / l;
+      let y = -Infinity;
+      for (let d = 0; d <= 8; d += 2) y = Math.max(y, Terrain.height(p.x + ux * d, p.z + uz * d));
+      return y;
+    };
+    const deck = (pts, a, b) => {
+      const { S, Y } = this.deckProfile(pts, a, b, 0.025), out = [];
+      let L = 0;
+      for (let i = 0, k = 0; k < S.length; k++) {
+        while (i < pts.length - 2 && L + Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z) < S[k]) { L += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z); i++; }
+        const p = pts[i], q = pts[i + 1], l = Math.hypot(q.x - p.x, q.z - p.z) || 1, t = clamp((S[k] - L) / l, 0, 1);
+        out.push({ x: lerp(p.x, q.x, t), y: Y[k], z: lerp(p.z, q.z, t) });
+      }
+      return out;
+    };
+    const list = [];
+    for (const [fl, f] of this.map.rails || []) {
+      if (!(fl & 4) || f.length < 4) continue;
+      const raw = [];
+      for (let i = 0; i < f.length; i += 2) raw.push({ x: f[i] / 10, z: f[i + 1] / 10 });
+      const a = end(raw[0], raw[1]), b = end(raw[raw.length - 1], raw[raw.length - 2]);
+      list.push({ raw, a, b, siding: !!(fl & 1), pts: deck(raw, a, b) });
+    }
+    // an end that meets another bridge (a switch out on the deck, or the next piece of the same bridge) is as high
+    // as that bridge's deck there, not the ground beyond it
+    const deckAt = (t, p) => {
+      let best = null;
+      for (const u of list) {
+        if (u === t) continue;
+        for (let i = 1; i < u.pts.length; i++) {
+          const a = u.pts[i - 1], b = u.pts[i], ex = b.x - a.x, ez = b.z - a.z, f = clamp(((p.x - a.x) * ex + (p.z - a.z) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
+          const d = Math.hypot(a.x + ex * f - p.x, a.z + ez * f - p.z);
+          if (d < 1.5 && (!best || d < best.d)) best = { d, y: lerp(a.y, b.y, f) };
+        }
+      }
+      return best && best.y;
+    };
+    for (const t of list) {
+      const ya = deckAt(t, t.raw[0]), yb = deckAt(t, t.raw[t.raw.length - 1]);
+      if (ya != null || yb != null) t.next = [ya ?? t.a, yb ?? t.b];
+    }
+    for (const t of list) if (t.next) t.pts = deck(t.raw, t.next[0], t.next[1]);
+    // (only the part on the map: beyond its edge there is no ground to stand on)
+    this.railBridges = list.map(({ pts, siding }) => ({ pts: pts.filter((p) => Terrain.inside(p.x, p.z)), siding })).filter((t) => t.pts.length >= 2);
+  },
   // a tram bridge's track, a point every ~2 m: on a street bridge it lies on that deck, on its own bridge it gets
   // its own profile
   trackDeck(pts, a, b) {
@@ -655,9 +708,10 @@ const City = {
     for (const [w, f] of m.waterLines) { g.lineWidth = w; line(f); }
     for (const [, ...rings] of m.water) poly(rings, '#7ea9c9');
     // railways
-    for (const [svc, f] of m.rails) { g.strokeStyle = '#9b958c'; g.lineWidth = svc ? 2.5 : 4; line(f); }
+    // (not those up on bridges: the ground under them is what they cross)
+    for (const [fl, f] of m.rails) if (!(fl & 4)) { g.strokeStyle = '#9b958c'; g.lineWidth = fl & 1 ? 2.5 : 4; line(f); }
     g.setLineDash([1.2, 2.6]);
-    for (const [svc, f] of m.rails) { g.strokeStyle = '#5f5a55'; g.lineWidth = svc ? 2 : 3.2; line(f); }
+    for (const [fl, f] of m.rails) if (!(fl & 4)) { g.strokeStyle = '#5f5a55'; g.lineWidth = fl & 1 ? 2 : 3.2; line(f); }
     g.setLineDash([]);
     // building shadows (soft, offset away from the sun)
     g.fillStyle = 'rgba(70,60,50,0.16)';
@@ -722,8 +776,10 @@ const City = {
     const wall = (pts, o, y1, y2, hex, ends = null) => {
       col.setHex(hex);
       const base = B.P.length / 3;
-      pts.forEach((p, i) => { const [rx, rz] = norm(pts, i, ends); push(p.x + rx * o, p.y + y2, p.z + rz * o); push(p.x + rx * o, p.y + y1, p.z + rz * o); });
-      for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i; B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, k, k + 2, k + 1, k + 1, k + 2, k + 3); }
+      // (each face with vertices of its own: shared, the two faces' normals would cancel out and leave it unlit)
+      for (let f = 0; f < 2; f++) pts.forEach((p, i) => { const [rx, rz] = norm(pts, i, ends); push(p.x + rx * o, p.y + y2, p.z + rz * o); push(p.x + rx * o, p.y + y1, p.z + rz * o); });
+      const back = base + 2 * pts.length;
+      for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i, j = back + 2 * i; B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, j, j + 2, j + 1, j + 1, j + 2, j + 3); }
     };
     // a flat outline filled in (it may be concave), each triangle turned to face up
     const fan = (c, ring, hex) => {
@@ -835,10 +891,10 @@ const City = {
     // how far back from a junction the pavements stop
     const cut = (e, n) => (trim.get(key(e, n === e.a)) || 0) + (trim.has(key(e, n === e.a)) ? 0.4 : 0);
     // a bridge's structure under a deck of half-width `half`: slab sides and underside, parapets, piers
-    const bridge = (pts, half, top, sides = [true, true]) => {
-      flatStrip(pts, -half, half, top - 1.3, CONCRETE, true);
-      if (sides[0]) wall(pts, -half, top - 1.3, top + 1.0, CONCRETE);
-      if (sides[1]) wall(pts, half, top - 1.3, top + 1.0, CONCRETE);
+    const bridge = (pts, half, top, sides = [true, true], span = [-half, half]) => {
+      flatStrip(pts, span[0], span[1], top - 1.3, CONCRETE, true);
+      if (sides[0]) wall(pts, span[0], top - 1.3, top + 1.0, CONCRETE);
+      if (sides[1]) wall(pts, span[1], top - 1.3, top + 1.0, CONCRETE);
       let acc = 0, next = 14;
       const total = pts.reduce((a, p, i) => a + (i ? Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) : 0), 0);
       for (let i = 1; i < pts.length; i++) {
@@ -898,11 +954,11 @@ const City = {
           for (let i = 0; i < pts.length - 1; i++) {
             if (Math.min(tops[i], tops[i + 1]) < 1.0) continue;
             const base = B.P.length / 3;
-            for (const k of [i, i + 1]) {
+            for (let f = 0; f < 2; f++) for (const k of [i, i + 1]) {     // (each face its own vertices, as in wall())
               const p = pts[k], [rx, rz] = norm(pts, k, ends), o = side * edge;
               push(p.x + rx * o, p.y + tops[k] + 0.3, p.z + rz * o); push(p.x + rx * o, p.y - 0.3, p.z + rz * o);
             }
-            B.I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base, base + 2, base + 1, base + 1, base + 2, base + 3);
+            B.I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 6, base + 5, base + 5, base + 6, base + 7);
           }
         }
         B = RANKS[rank(e.cls)];
@@ -931,6 +987,30 @@ const City = {
         }
         i = j;
       }
+    }
+    // railway bridges: the deck with its ballast and two rails, parapets, piers. Tracks side by side (one way per
+    // track) share a deck: each reaches halfway to its neighbour, with no parapet between them
+    const BALLAST = 0x8d867c, STEEL = 0x55504c, rbs = this.railBridges || [];
+    const neighbour = (t, m, rx, rz, sd) => {          // how far off the next track on side sd is (0: none)
+      let best = 0;
+      for (const u of rbs) {
+        if (u === t) continue;
+        for (let i = 1; i < u.pts.length; i++) {
+          const a = u.pts[i - 1], b = u.pts[i], ex = b.x - a.x, ez = b.z - a.z, f = clamp(((m.x - a.x) * ex + (m.z - a.z) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
+          const px = a.x + ex * f - m.x, pz = a.z + ez * f - m.z, d = Math.hypot(px, pz);
+          if (d > 2.6 && d < 6.5 && (px * rx + pz * rz) * sd > 0 && (!best || d < best)) best = d;
+        }
+      }
+      return best;
+    };
+    for (const t of rbs) {
+      const pts = t.pts, mi = pts.length >> 1, m = pts[mi], [rx, rz] = norm(pts, mi);
+      useTile(m.x, m.z); B = RANKS[0];
+      const nl = neighbour(t, m, rx, rz, -1), nr = neighbour(t, m, rx, rz, 1);
+      const span = [nl ? -nl / 2 : -2.4, nr ? nr / 2 : 2.4];
+      bridge(pts, 2.4, 0.3, [!nl, !nr], span);
+      flatStrip(pts, span[0], span[1], 0.3, BALLAST);
+      for (const o of [-0.75, 0.68]) flatStrip(pts, o, o + 0.07, 0.45, STEEL);
     }
     // the junction surfaces
     for (const j of junctions) { useTile(j.c.x, j.c.z); B = RANKS[rank(j.top.cls)]; fan(j.c, j.ring, ASPHALT[j.top.cls] ?? ASPHALT[6]); }

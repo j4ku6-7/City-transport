@@ -3,6 +3,7 @@
 the AWS Terrain Tiles) and bake it into a JS data file the game loads with a <script> tag.
 
 Usage:  python3 tools/fetch_city.py [city ...]      (writes data/<city>.js; no names = all cities)
+        python3 tools/fetch_city.py --rails [city ...]   (only the railways again, in cities already baked)
 
 Elevation: Slovak cities use the national airborne-laser terrain model DMR 5.0 (ÚGKK SR, CC BY 4.0), the bare
 ground measured to the metre, through its INSPIRE download service; others the AWS Terrain Tiles. The ground is
@@ -394,6 +395,59 @@ def parse_height(t):
     return None
 
 
+RAIL_RE = "^(rail|light_rail|narrow_gauge|funicular)$"
+
+
+def rail_entry(t, g):
+    """a railway line as the data file has it: [flags, points]; flags 1 a siding or yard track, 4 on a bridge"""
+    bridge = t.get("bridge") not in (None, "no", "abandoned")
+    return [(1 if t.get("service") else 0) | (4 if bridge else 0), flat(dp(g, 0.8 if not bridge else 0.3))]
+
+
+def refresh_rails(key):
+    """only the railways of a city already baked: fetched again and put in place of the old list"""
+    C = CITIES[key]
+    P = Proj(C["bbox"])
+    path = os.path.join(ROOT, "data", key + ".js")
+    with open(path) as f:
+        head, body = f.read().split("] = ", 1)
+    out = json.loads(body.rstrip().rstrip(";"))
+    s, w, n, e = C["bbox"]
+    q = f'[out:json][timeout:120][bbox:{s},{w},{n},{e}];way[railway~"{RAIL_RE}"];out geom;'
+    cache = os.path.join(OSM_CACHE, key + "-rails-" + hashlib.sha1(q.encode()).hexdigest()[:10] + ".json")
+    os.makedirs(OSM_CACHE, exist_ok=True)
+    if os.path.exists(cache):
+        j = json.load(open(cache))
+    else:
+        data = urllib.parse.urlencode({"data": q}).encode()
+        for attempt in range(6):
+            url = OVERPASS[attempt % len(OVERPASS)]
+            try:
+                print(f"  overpass ({url.split('/')[2]})…", flush=True)
+                with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=UA), timeout=200) as r:
+                    raw = r.read()
+                j = json.loads(raw)
+                open(cache, "wb").write(raw)
+                break
+            except Exception as ex:
+                print("   failed:", ex, flush=True)
+                time.sleep(10 + 10 * attempt)
+        else:
+            raise SystemExit("Overpass failed")
+    rails = []
+    for el in j["elements"]:
+        t = el.get("tags", {})
+        g = [P.xy(p["lat"], p["lon"]) for p in el.get("geometry", [])]
+        if len(g) >= 2 and t.get("tunnel") not in ("yes",):
+            rails.append(rail_entry(t, g))
+    out["rails"] = rails
+    with open(path, "w") as f:
+        f.write(head + "] = ")
+        json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
+        f.write(";\n")
+    print(f"  {key}: {len(rails)} railway lines, {sum(1 for r in rails if r[0] & 4)} of them bridges", flush=True)
+
+
 def bake(key):
     C = CITIES[key]
     print(f"{key}: {C['name']}", flush=True)
@@ -620,7 +674,7 @@ def bake(key):
                 if not t.get("service"):
                     tram_lines.append(g)
             elif t.get("tunnel") not in ("yes",):
-                rails.append([1 if t.get("service") else 0, flat(dp(g, 0.8))])
+                rails.append(rail_entry(t, g))
             continue
         if typ == "way" and t.get("highway"):
             road_ways.append(el)
@@ -854,5 +908,10 @@ def bake(key):
 
 
 if __name__ == "__main__":
-    for k in (sys.argv[1:] or CITIES.keys()):
-        bake(k)
+    args = sys.argv[1:]
+    if args[:1] == ["--rails"]:          # python3 tools/fetch_city.py --rails [city ...]: only the railways again
+        for k in (args[1:] or [c for c in CITIES if os.path.exists(os.path.join(ROOT, "data", c + ".js"))]):
+            refresh_rails(k)
+    else:
+        for k in (args or CITIES.keys()):
+            bake(k)
