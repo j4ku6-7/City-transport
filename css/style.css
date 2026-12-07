@@ -26,6 +26,7 @@ h1 { font-size: 56px; margin: 0; letter-spacing: -1px; }
   font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #fff; }
 .level-easy { background: #2fae5a; }
 .level-hard { background: #e0393e; }
+.level-test { background: #2a7fd4; }
 .level-expert { background: #18181c; box-shadow: 0 0 0 1px rgba(255,255,255,.5); }
 .card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .card-actions button { border: 1px solid rgba(255,255,255,.5); background: transparent; color: #fff; padding: 7px 14px; border-radius: 8px; }

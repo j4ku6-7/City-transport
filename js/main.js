@@ -1209,7 +1209,7 @@ const App = {
   },
 
   updateHud() {
-    $('#money').textContent = money(Game.money);
+    $('#money').textContent = Game.level.unlimited ? '∞' : money(Game.money);
     $('#money').classList.toggle('neg', Game.money < 0);
     $('#clock').textContent = `Day ${Game.day} · ${hhmm(Game.time)}${Game.isPeak() ? ' · rush hour' : ''}`;
     $('#riders').textContent = fmt(Game.stats.riders);

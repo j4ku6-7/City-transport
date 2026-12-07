@@ -18,7 +18,14 @@ function reproject(x, z, from, to) {
   const lon = from[1] + x / kx(from), lat = from[2] - z / KZ;
   return [(lon - to[1]) * kx(to), (to[2] - lat) * KZ];
 }
-const LEVELS = { Easy: { money: 800000, station: 3000 }, Hard: { money: 700000, station: 5000 }, Expert: { money: 600000, station: 9000 } };
+const LEVELS = { Easy: { money: 800000, station: 3000 }, Hard: { money: 700000, station: 5000 }, Expert: { money: 600000, station: 9000 },
+  Test: { money: 1e9, station: 3000, unlimited: true } };
+// a copy of Košice to try things out in: the same city with money that never runs out, and no bankruptcy or
+// council taking the contract away (its own save, apart from the real game's)
+if (window.CITY_MAPS && CITY_MAPS.kosice) {
+  CITY_MAPS['kosice-test'] = { ...CITY_MAPS.kosice, key: 'kosice-test', base: 'kosice', name: 'Košice (test)', level: 'Test',
+    about: 'All of Košice with unlimited money and no bankruptcy: for trying out trams, track, lines and wires.' };
+}
 const WEATHER = {
   sun: { name: 'Sunny', icon: '☀️', walk: 1, car: 1, veh: 1, sky: 0xbcd7f0, fog: 9000 },
   cloud: { name: 'Cloudy', icon: '☁️', walk: 1.05, car: 1, veh: 1, sky: 0xc5ccd6, fog: 7000 },
@@ -135,6 +142,7 @@ const Game = {
   // ---------- spending ----------
   spend(amount, kind) {
     this.money -= amount;
+    if (this.level.unlimited) this.money = Math.max(this.money, this.level.money);
     if (kind && this.stats[kind] !== undefined) this.stats[kind] += amount;
   },
 
@@ -523,8 +531,10 @@ const Game = {
     S.day = this.day; S.money = this.money;
     this.history.push({ day: this.day, riders: S.riders, share: S.share, happy: S.happy, rep: this.rep, profit: S.income - S.costs, money: this.money });
     if (this.history.length > 60) this.history.shift();
+    if (this.level.unlimited) this.money = Math.max(this.money, this.level.money);
     this.debtDays = this.money < 0 ? this.debtDays + 1 : 0;
-    if (this.money < -MAX_DEBT) this.over = `The bank called in your ${money(-this.money)} debt. The transport company is bankrupt.`;
+    if (this.level.unlimited) { /* (the test city: nothing ends it) */ }
+    else if (this.money < -MAX_DEBT) this.over = `The bank called in your ${money(-this.money)} debt. The transport company is bankrupt.`;
     else if (this.debtDays >= DEBT_DAYS) this.over = `You were in debt for ${DEBT_DAYS} days in a row. The transport company is bankrupt.`;
     else if (this.rep < MIN_REP && this.day > 2) this.over = 'The city council has had enough complaints and gives the contract to someone else.';
     this.lastStats = S;
@@ -548,7 +558,7 @@ const Game = {
   },
 
   rollWeather(kind) {
-    const R = this.rand, snowy = { innsbruck: 0.18, zilina: 0.12, kosice: 0.1, praha: 0.08 }[this.map.key] || 0.1;
+    const R = this.rand, snowy = { innsbruck: 0.18, zilina: 0.12, kosice: 0.1, praha: 0.08 }[this.map.base || this.map.key] || 0.1;
     const pick = (prev) => {
       const r = R();
       if (r < 0.4) return prev;            // spells of weather
@@ -581,7 +591,7 @@ const Game = {
     this.rand = mulberry32((d.seed || 1) + d.day * 7919);
     const lost = [];
     // saves made before the map was enlarged: positions count from the old map's north-west corner
-    const from = d.bbox || OLD_BBOX[this.map.key] || this.map.bbox;
+    const from = d.bbox || OLD_BBOX[this.map.base || this.map.key] || this.map.bbox;
     const move = from.join() !== this.map.bbox.join() ? (x, z) => reproject(x, z, from, this.map.bbox) : null;
     const sameData = d.data === this.dataStamp();
     for (const s of d.stops) {
