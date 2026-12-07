@@ -421,8 +421,13 @@ const City = {
         const k = touched[q], d = Math.sqrt(SD[k]), s = SS[k];
         SD[k] = Infinity;
         const fi = gi0 + k % SW, fj = gj0 + ((k / SW) | 0);
-        if (claim.getXY(fi, fj) !== undefined) continue;    // a street's strip settled already
         const y = profAt(e, s * sc), cur = groundAt(fi, fj);
+        if (claim.getXY(fi, fj) !== undefined) {           // a street's strip settled already
+          // ... but two strips overlapping at different levels (a ramp climbing beside the road it left): the lower
+          // street's level there, so no ground rises onto it; the higher one's edge gets a wall down (buildRoads)
+          if (d <= hw + VERGE && y < cur - 0.5) { refineAround(fi, fj); T.fine.setXY(fi, fj, y); moved++; }
+          continue;
+        }
         let to = cur;
         if (d <= hw + VERGE) { to = y; claim.setXY(fi, fj, mine); }
         else { const t = (d - hw - VERGE) / side; to = y + (cur - y) * t * t * (3 - 2 * t); }
@@ -1009,6 +1014,35 @@ const City = {
       const back = base + 2 * pts.length;
       for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i, j = back + 2 * i; B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, j, j + 2, j + 1, j + 1, j + 2, j + 3); }
     };
+    // a retaining wall along the outer edge (offset o) of a street on the ground, from its top (top above the street)
+    // down to the ground, wherever the ground there is well below the street: where the strip of a lower street
+    // runs under its edge (see grade())
+    const edgeWall = (pts, o, top, hex, ends = null) => {
+      col.setHex(hex);
+      const sd = Math.sign(o), foot = [], need = [];
+      pts.forEach((p, i) => {
+        const [rx, rz] = norm(pts, i, ends), x = p.x + rx * o, z = p.z + rz * o;
+        // (its foot as low as the ground a few metres out, and a little into it: the ground's 2.5 m triangles
+        // never show a gap under it)
+        let f = gy(x, z);
+        for (const t of [1.25, 2.5, 3.75, 5]) f = Math.min(f, gy(x + rx * sd * t, z + rz * sd * t));
+        f -= 0.8;
+        foot.push([x, f, z]); need.push(p.y + top - f > 1.3);
+      });
+      for (let i = 0; i < pts.length; i++) {
+        if (!need[i] && !need[i - 1] && !need[i + 1]) continue;
+        const run0 = i;
+        while (i + 1 < pts.length && (need[i] || need[i + 1] || need[i + 2])) i++;
+        if (i === run0) continue;
+        const base = B.P.length / 3, n = i - run0 + 1;
+        for (let f = 0; f < 2; f++) for (let k = run0; k <= i; k++) {
+          const [x, fy, z] = foot[k], y = pts[k].y + top;
+          push(x, y, z); push(x, Math.min(fy, y), z);
+        }
+        const back = base + 2 * n;
+        for (let k = 0; k < n - 1; k++) { const a = base + 2 * k, b = back + 2 * k; B.I.push(a, a + 1, a + 2, a + 1, a + 3, a + 2, b, b + 2, b + 1, b + 1, b + 2, b + 3); }
+      }
+    };
     // a flat outline filled in (it may be concave), each triangle turned to face up
     const fan = (c, ring, hex) => {
       col.setHex(hex);
@@ -1294,7 +1328,14 @@ const City = {
         if (g0) flatStrip(dp, -h - g0 / 2 - 0.05, -h, L, PAVING);
         if (g1) flatStrip(dp, h, h + g1 / 2 + 0.05, L, PAVING);
       }
-      // (no retaining walls: the ground beside a street is graded to it, see grade())
+      // retaining walls only where the strip of a lower street runs under its edge (else the ground beside a street
+      // is graded to it, see grade())
+      if (!e.bridge && !e.tunnel && e.prof) {
+        const o = ped ? w + 0.3 : hasPavement(e) ? w + 2.2 : w + 1, top = hasPavement(e) ? L + 0.15 : L;
+        const was = B; B = RANKS[0];
+        edgeWall(pts, -o, top, CONCRETE, ends); edgeWall(pts, o, top, CONCRETE, ends);
+        B = was;
+      }
     }
     // real tram bridges get the same structure under their track
     B = RANKS[0];
