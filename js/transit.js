@@ -128,16 +128,19 @@ const Net = {
     const len = (r) => r.reduce((s, p) => s + Math.abs(p.s1 - p.s0), 0);
     // skip = may leave out a middle stop whose leg would be a long detour (one-way streets): the line then
     // serves it in one direction only, and takes a parallel street the other way, as real lines do
+    // (a tram goes on from a stop the way it came in, if it can: it can't turn round there)
+    const leg = (a, b, arr) => (arr === undefined ? City.route(mode, a, b, has) : City.route(mode, a, b, has, arr) || City.route(mode, a, b, has));
     const legs = (order, skip) => {
       const pieces = [], stopS = [0], kept = [order[0]];
+      let arr;
       for (let i = 0; i < order.length - 1;) {
         const a = pos[order[i]];
-        let j = i + 1, r = City.route(mode, a, pos[order[j]], has);
+        let j = i + 1, r = leg(a, pos[order[j]], arr);
         if (skip) {
           while (j < order.length - 1) {
             const b = pos[order[j]], straight = Math.hypot(b.x - a.x, b.z - a.z);
             if (r && len(r) <= Math.max(2.2 * straight, straight + 500)) break;
-            const r2 = City.route(mode, a, pos[order[j + 1]], has);
+            const r2 = leg(a, pos[order[j + 1]], arr);
             if (!r2) break;
             const c = pos[order[j + 1]];
             if (r && len(r2) > len(r)) break;          // skipping doesn't help
@@ -146,6 +149,7 @@ const Net = {
           }
         }
         if (!r) return { fail: [order[i], order[j]] };
+        if (mode === 'tram' && r.length) arr = r[r.length - 1].s1 >= r[r.length - 1].s0;
         pieces.push(...r);
         stopS.push(stopS[stopS.length - 1] + len(r));
         kept.push(order[j]);

@@ -25,7 +25,8 @@ const City = {
       const x = N[i] / 10, z = N[i + 1] / 10;
       this.nodes.push({ id: i / 2, x, z, y: Terrain.height(x, z), adj: [], signal: false });
     }
-    this.edges = map.edges.map((r, id) => {
+    this.baseNodes = this.nodes.length;          // (the save stamp counts only these: see Game.dataStamp)
+    this.edges = this.unspike(map.edges).map((r, id) => {
       const [a, b, cls, flags, nameIdx, lanes, inner] = r;
       const A = this.nodes[a], B = this.nodes[b], pts = [{ x: A.x, z: A.z }];
       for (let i = 0; i < inner.length; i += 2) pts.push({ x: inner[i] / 10, z: inner[i + 1] / 10 });
@@ -57,6 +58,62 @@ const City = {
     this.markMain();                  // after the bridges have their real gradients
     this.loadTrams();
     this.loadRailBridges();
+  },
+  // Tram-only track was joined, when the city was baked, to the nearest street junction up to 40 m off. Where a
+  // track only passes near a street (across a roundabout) it was cut there and both pieces went out to that
+  // junction and back: a spike, which trams would turn round in. Such pairs are joined to each other instead, at
+  // a node of their own where the track is. Returns the edge records (changed ones copied; ids unchanged).
+  unspike(raw) {
+    const ends = new Map(), out = raw.slice();
+    raw.forEach((r, id) => {
+      const [a, b, , flags, , , inner] = r;
+      if (!(flags & 32) || inner.length < 2) return;
+      for (const atA of [true, false]) {
+        const n = this.nodes[atA ? a : b], k = atA ? 0 : inner.length - 2, x = inner[k] / 10, z = inner[k + 1] / 10;
+        const jump = Math.hypot(x - n.x, z - n.z);
+        if (jump <= 2) continue;
+        if (!ends.has(n.id)) ends.set(n.id, []);
+        ends.get(n.id).push({ id, atA, x, z, jump });
+      }
+    });
+    // how many track edges (street ones with track, or tram-only) each node has
+    const tracks = new Map(), bump = (n) => tracks.set(n, (tracks.get(n) || 0) + 1);
+    for (const r of raw) if (r[3] & (8 | 32)) { bump(r[0]); bump(r[1]); }
+    const move = (E, n) => {
+      const r = out[E.id] = out[E.id].slice();
+      r[E.atA ? 0 : 1] = n.id;
+      // (the end point is the new node now)
+      const inner = r[6];
+      if (inner.length >= 4) r[6] = E.atA ? inner.slice(2) : inner.slice(0, -2);
+    };
+    for (const [nid, list] of ends) {
+      const made = [], all = list.length;
+      while (list.length >= 2) {
+        // (two ends that went out to the junction and back: near each other, or with the junction well off to
+        // the side of the way between them; a track that runs along the street through the junction goes on there)
+        let best = null, bd = 40;
+        for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+          const P = list[i], Q = list[j], d = Math.hypot(P.x - Q.x, P.z - Q.z);
+          if (d < bd && P.id !== Q.id && (d < 12 || d < 0.7 * (P.jump + Q.jump))) { bd = d; best = [i, j]; }
+        }
+        if (!best) break;
+        const P = list[best[0]], Q = list[best[1]], x = (P.x + Q.x) / 2, z = (P.z + Q.z) / 2;
+        const n = { id: this.nodes.length, x, z, y: Terrain.height(x, z), adj: [], signal: false };
+        this.nodes.push(n); made.push(n);
+        move(P, n); move(Q, n);
+        list.splice(best[1], 1); list.splice(best[0], 1);
+      }
+      // a piece left over whose junction has no other track now: it joins the track there too (at the nearest
+      // node made for it, if near enough)
+      if (made.length && tracks.get(nid) - (all - list.length) <= list.length) {
+        for (const E of list) {
+          let bn = null, bd = 30;
+          for (const n of made) { const d = Math.hypot(n.x - E.x, n.z - E.z); if (d < bd) { bd = d; bn = n; } }
+          if (bn) move(E, bn);
+        }
+      }
+    }
+    return out;
   },
   // heights along a street: bridges and tunnels straight between their ends (bridges are shaped later), everything
   // else on the ground; its length, steepest stretch (sampled every ~10 m) and rise
@@ -849,53 +906,77 @@ const City = {
     return t;
   },
 
-  // shortest drive from one point on a street to another: [{ e, s0, s1 }] (s1 < s0 = against the edge), or null
-  route(mode, from, to, has) {
+  // shortest drive from one point on a street to another: [{ e, s0, s1 }] (s1 < s0 = against the edge), or null.
+  // dir (optional): true / false to set off along from.e forward / backward only (a tram can't turn round at a
+  // stop). Trams don't turn sharper than a tram can at a junction (nor reverse through a switch): for them the
+  // search goes by the street arrived on, not just the junction.
+  route(mode, from, to, has, dir) {
     // has.require(e), if given, keeps the route to streets that pass it (trams: only where there is track)
     const req = has && has.require, use = (e, f) => this.canUse(mode, e, f) && (!req || req(e));
     const fwdOk = (e) => use(e, true), revOk = (e) => use(e, false);
-    const speed = (e) => ROADS[e.cls][2];
     if (from.e === to.e) {
-      if (to.s >= from.s && fwdOk(from.e)) return [{ e: from.e, s0: from.s, s1: to.s }];
-      if (to.s < from.s && revOk(from.e)) return [{ e: from.e, s0: from.s, s1: to.s }];
+      if (to.s >= from.s && fwdOk(from.e) && dir !== false) return [{ e: from.e, s0: from.s, s1: to.s }];
+      if (to.s < from.s && revOk(from.e) && dir !== true) return [{ e: from.e, s0: from.s, s1: to.s }];
     }
+    const turns = mode === 'tram';
+    // a state: at a junction, arrived along j (j.to is the junction); keyed by the junction, or for trams by the street too
+    const key = (n, e, fwd) => (turns ? (e ? e.id * 2 + (fwd ? 1 : 0) : -1 - n.id) : n.id);
     const dist = new Map(), prev = new Map(), heap = new Heap(), goal = to;
     const H = (n) => Math.hypot(n.x - goal.x, n.z - goal.z) / 22;
     const fe = from.e;
-    const start = (n, cost) => { if (cost < (dist.get(n.id) ?? Infinity)) { dist.set(n.id, cost); prev.set(n.id, null); heap.push(cost + H(n), n); } };
-    if (fwdOk(fe)) start(fe.b, this.edgeCost(mode, fe, has) * (fe.len - from.s) / (fe.len || 1));
-    if (revOk(fe)) start(fe.a, this.edgeCost(mode, fe, has) * from.s / (fe.len || 1));
+    const start = (n, fwd, cost) => {
+      const k = key(n, fe, fwd);
+      if (cost < (dist.get(k) ?? Infinity)) { dist.set(k, cost); prev.set(k, null); heap.push(cost + H(n), { n, e: fe, fwd, k }); }
+    };
+    if (fwdOk(fe) && dir !== false) start(fe.b, true, this.edgeCost(mode, fe, has) * (fe.len - from.s) / (fe.len || 1));
+    if (revOk(fe) && dir !== true) start(fe.a, false, this.edgeCost(mode, fe, has) * from.s / (fe.len || 1));
     const te = to.e;
+    // may a tram that came along e (fwd: from e.a to e.b) go on along f? (not turning back more than ~120°)
+    const sharp = (e, fwd, f, ffwd) => {
+      if (!turns) return false;
+      if (f === e && ffwd !== fwd) return true;
+      const u = this.leaveDir(e, !fwd), v = this.leaveDir(f, ffwd);
+      return u[0] * v[0] + u[1] * v[1] > 0.5;          // (u points back the way it came)
+    };
     let bestEnd = null, bestCost = Infinity;
     const done = new Set();
     while (heap.size) {
-      const n = heap.pop();
-      if (done.has(n.id)) continue;
-      done.add(n.id);
-      const dn = dist.get(n.id);
+      const st = heap.pop(), n = st.n;
+      if (done.has(st.k)) continue;
+      done.add(st.k);
+      const dn = dist.get(st.k);
       if (dn + H(n) >= bestCost) break;
       // arriving on the target edge
-      if (n === te.a && fwdOk(te)) { const c = dn + this.edgeCost(mode, te, has) * to.s / (te.len || 1); if (c < bestCost) { bestCost = c; bestEnd = { n, fwd: true }; } }
-      if (n === te.b && revOk(te)) { const c = dn + this.edgeCost(mode, te, has) * (te.len - to.s) / (te.len || 1); if (c < bestCost) { bestCost = c; bestEnd = { n, fwd: false }; } }
+      if (n === te.a && fwdOk(te) && !sharp(st.e, st.fwd, te, true)) { const c = dn + this.edgeCost(mode, te, has) * to.s / (te.len || 1); if (c < bestCost) { bestCost = c; bestEnd = { st, fwd: true }; } }
+      if (n === te.b && revOk(te) && !sharp(st.e, st.fwd, te, false)) { const c = dn + this.edgeCost(mode, te, has) * (te.len - to.s) / (te.len || 1); if (c < bestCost) { bestCost = c; bestEnd = { st, fwd: false }; } }
       for (const j of n.adj) {
-        if (!use(j.e, j.fwd)) continue;
-        const c = dn + this.edgeCost(mode, j.e, has);
-        if (c < (dist.get(j.to.id) ?? Infinity)) { dist.set(j.to.id, c); prev.set(j.to.id, { n, j }); heap.push(c + H(j.to), j.to); }
+        if (!use(j.e, j.fwd) || sharp(st.e, st.fwd, j.e, j.fwd)) continue;
+        const c = dn + this.edgeCost(mode, j.e, has), k = key(j.to, j.e, j.fwd);
+        if (c < (dist.get(k) ?? Infinity)) { dist.set(k, c); prev.set(k, { st, j }); heap.push(c + H(j.to), { n: j.to, e: j.e, fwd: j.fwd, k }); }
       }
       if (done.size > 60000) break;
     }
     if (!bestEnd) return null;
     const out = [{ e: te, s0: bestEnd.fwd ? 0 : te.len, s1: to.s }];
-    let n = bestEnd.n;
+    let st = bestEnd.st;
     for (;;) {
-      const p = prev.get(n.id);
+      const p = prev.get(st.k);
       if (!p) break;
       out.push({ e: p.j.e, s0: p.j.fwd ? 0 : p.j.e.len, s1: p.j.fwd ? p.j.e.len : 0 });
-      n = p.n;
+      st = p.st;
     }
-    out.push({ e: fe, s0: from.s, s1: n === fe.b ? fe.len : 0 });
+    out.push({ e: fe, s0: from.s, s1: st.n === fe.b ? fe.len : 0 });
     out.reverse();
     return out.filter((p) => Math.abs(p.s1 - p.s0) > 0.01);
+  },
+  // the way a street leaves its a end (fwd) or its b end, over its first ~8 m
+  leaveDir(e, fwd) {
+    const k = fwd ? '_da' : '_db';
+    if (!e[k]) {
+      const n = fwd ? e.a : e.b, q = e.poly.at(fwd ? Math.min(8, e.len) : Math.max(0, e.len - 8)), l = Math.hypot(q.x - n.x, q.z - n.z) || 1;
+      e[k] = [(q.x - n.x) / l, (q.z - n.z) / l];
+    }
+    return e[k];
   },
 
   // the points of an edge between s0 and s1 (either way round), with heights

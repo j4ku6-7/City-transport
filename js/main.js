@@ -821,7 +821,10 @@ const App = {
     const ref = h.kind === 'stop' ? h.st : h.kind === 'via' ? h.ref : h.spot, last = d.refs[d.refs.length - 1];
     if (d.refs.includes(ref) || (ref.id && d.refs.some((q) => q.id === ref.id))) return;
     if (ref === last) return;
-    const r = City.route(d.mode, last, ref, Net.hasFor(d.mode, { planned: !!d.planned }));
+    // (a tram goes on from the last stop the way the line came into it)
+    const sp = d.mode === 'tram' && !last.via && d.plan && d.plan.ok ? d.plan.dirs[0].spans : null, arr = sp && sp.length ? sp[sp.length - 1].fwd : undefined;
+    const has = Net.hasFor(d.mode, { planned: !!d.planned });
+    const r = (arr !== undefined && City.route(d.mode, last, ref, has, arr)) || City.route(d.mode, last, ref, has);
     if (!r) { this.showTip(`<span class="warn">No way for a ${MODES[d.mode].name.toLowerCase()} from ${esc(last.name)} to here.</span>`); return; }
     let pts = [];
     if (d.mode === 'tram') pts = Net.buildDir(r, [], [], 'tram').poly.pts;     // on the rails, as the line will run
