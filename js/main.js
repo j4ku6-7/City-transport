@@ -341,9 +341,19 @@ const App = {
     const el = this.renderer.domElement;
     this.mouse = new THREE.Vector2(); this.ray = new THREE.Raycaster();
     let down = null;
-    el.addEventListener('pointerdown', (e) => { if (this.poleDown(e)) { down = null; return; } down = { x: e.clientX, y: e.clientY, b: e.button }; });
+    el.addEventListener('pointerdown', (e) => {
+      if (this.poleDown(e)) { down = null; return; }
+      down = { x: e.clientX, y: e.clientY, b: e.button };
+      this.grab = e.button === 0 ? this.routeGrab() : null;     // the line being drawn, under the pointer: may be dragged
+      if (this.grab) this.controls.enabled = false;                // (so the camera doesn't turn instead)
+    });
     el.addEventListener('pointerup', (e) => {
       if (this.poleUp()) { down = null; return; }
+      if (this.grab) {
+        const g = this.grab;
+        this.grab = null; this.controls.enabled = true;
+        if (g.on) { this.routeDrop(g); down = null; return; }
+      }
       if (!down) return;
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5;
       if (!moved && down.b === 0) this.click();
@@ -357,6 +367,7 @@ const App = {
       this.mx = e.clientX; this.my = e.clientY;
       this.moved = true; this.shift = e.shiftKey;
       this.poleMove();
+      if (this.grab && !this.grab.on && down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) this.routeDragStart(this.grab);
     });
     el.addEventListener('pointerleave', () => { $('#tooltip').hidden = true; });
     this.keys = new Set();
@@ -522,6 +533,7 @@ const App = {
   },
 
   updateHover() {
+    if (this.grab && this.grab.on) { this.routeDrag(); return; }
     const p = this.pickGround();
     this.clearHover();
     this.ground = p;
@@ -564,15 +576,14 @@ const App = {
       // a via point of the line being drawn: clicking it takes it off again
       const dv = t === 'line' && d && d.refs.find((q) => q.via && Math.hypot(q.x - p.x, q.z - p.z) < Math.max(12, r * 0.5));
       const st = !dv && !(t === 'line' && this.shift) && Net.stopNear(p.x, p.z, Math.max(25, r * 0.7));
-      if (dv) { this.hover = { kind: 'dvia', ref: dv }; this.cursorAt(dv.x, dv.e.poly.at(dv.s).y, dv.z, 0x7fd4ff); tip = 'Via point: click to take it off the route.'; }
+      if (dv) { this.hover = { kind: 'dvia', ref: dv }; this.cursorAt(dv.x, dv.e.poly.at(dv.s).y, dv.z, 0x7fd4ff); tip = 'Via point: drag it to another street, or click to take it off the route.'; }
       else if (t === 'line' && this.shift) {
         // Shift: a via point, to steer the route along this street without a stop
-        const mode = d ? d.mode : VEHICLES[this.model].mode, has = Net.hasFor(mode, { planned: d ? !!d.planned : this.planMode });
-        const ne = City.nearestEdge(p.x, p.z, r, (e) => !e.tunnel && e.cls !== 0 && (City.canUse(mode, e, true) || City.canUse(mode, e, false)) && (!has.require || has.require(e)));
-        if (ne) {
-          this.hover = { kind: 'via', ref: { via: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z, name: 'via' } };
-          this.cursorAt(ne.x, ne.e.poly.at(clamp(ne.s, 0, ne.e.len)).y, ne.z, 0x7fd4ff);
-          tip = `Route via <b>${esc(ne.e.name || ROADS[ne.e.cls][0])}</b>: the line runs along here, without stopping.`;
+        const mode = d ? d.mode : VEHICLES[this.model].mode, ref = this.viaAt(p, r, mode, d ? !!d.planned : this.planMode);
+        if (ref) {
+          this.hover = { kind: 'via', ref };
+          this.cursorAt(ref.x, ref.e.poly.at(ref.s).y, ref.z, 0x7fd4ff);
+          tip = `Route via <b>${esc(ref.e.name || ROADS[ref.e.cls][0])}</b>: the line runs along here, without stopping.`;
         } else tip = `<span class="dim">Point at a street ${mode === 'tram' ? 'with track' : 'this line can use'}.</span>`;
       } else if (st) {
         this.hover = { kind: 'stop', st }; this.cursorAt(st.x, st.y, st.z, 0x3dff9a); tip = this.stopTip(st);
@@ -586,6 +597,7 @@ const App = {
         } else if (spot.msg) tip = `<span class="warn">${spot.msg}</span>`;
       }
       if (t === 'line' && this.hover) this.previewNext();
+      if (t === 'line' && tip && this.hover && this.hover.kind !== 'dvia' && this.routeGrab(p)) tip += '<br><span class="dim">Drag the line to send it another way.</span>';
     } else if (t === 'track' || t === 'wire') {
       tip = this.trackHover(p, r);
     } else if (t === 'poles') {
@@ -749,6 +761,74 @@ const App = {
     $('#line-types').hidden = true;
     this.replan();
   },
+  // a via point on the street nearest (x, z) within r that a line of this mode can use, or null
+  viaAt(p, r, mode, planned) {
+    const has = Net.hasFor(mode, { planned });
+    const ne = City.nearestEdge(p.x, p.z, r, (e) => !e.tunnel && e.cls !== 0 && (City.canUse(mode, e, true) || City.canUse(mode, e, false)) && (!has.require || has.require(e)));
+    return ne ? { via: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z, name: 'via' } : null;
+  },
+
+  // ---------- dragging the line being drawn (or changed) to another way, as on a route planner ----------
+  // what's under the pointer that could be dragged: a via point of the draft, or its route (the way there, away from
+  // its stops); null if nothing. p: the ground point (else picked)
+  routeGrab(p = this.pickGround()) {
+    const d = this.draft;
+    if (this.tool !== 'line' || !d || !p || !d.plan || !d.plan.ok) return null;
+    const r = clamp(this.camDist() / 60, 15, 60);
+    const dv = d.refs.find((q) => q.via && Math.hypot(q.x - p.x, q.z - p.z) < Math.max(12, r * 0.5));
+    if (dv) return { ref: dv, p };
+    const poly = d.plan.dirs[0].poly, near = polyNearest(poly, p.x, p.z);
+    if (near.d > Math.max(8, r * 0.4)) return null;
+    if (d.refs.some((q) => !q.via && Math.hypot(q.x - p.x, q.z - p.z) < Math.max(25, r * 0.7))) return null;
+    return { s: near.s, p };
+  },
+  routeDragStart(g) {
+    const d = this.draft;
+    g.before = d.refs.slice();
+    if (!g.ref) {
+      // a new via point, in among the stops and via points where it was grabbed along the way
+      const ref = this.viaAt(g.p, clamp(this.camDist() / 60, 15, 60), d.mode, !!d.planned);
+      if (!ref) { this.grab = null; this.controls.enabled = true; return; }
+      const poly = d.plan.dirs[0].poly;
+      let from = 0, slot = d.refs.length;
+      for (let i = 0; i < d.refs.length; i++) {
+        const at = polyNearest(poly, d.refs[i].x, d.refs[i].z, from).s;
+        if (at > g.s) { slot = i; break; }
+        from = at;
+      }
+      d.refs.splice(Math.max(1, Math.min(slot, d.refs.length - 1)), 0, ref);
+      g.ref = ref;
+    }
+    g.on = true; g.last = 0; g.key = null;
+    this.controls.enabled = false;
+    this.clearHover();
+  },
+  // the via point follows the pointer onto the nearest street it can use; the line is planned again as it goes
+  routeDrag() {
+    const g = this.grab, d = this.draft, p = this.pickGround();
+    if (!d || !p) return;
+    // (snapping to the nearest street it can use, from a fair way off)
+    const ref = this.viaAt(p, Math.max(40, clamp(this.camDist() / 60, 15, 60) * 2), d.mode, !!d.planned);
+    if (!ref) { this.showTip(`<span class="dim">Drag onto a street ${d.mode === 'tram' ? 'with track' : 'this line can use'}.</span>`); return; }
+    Object.assign(g.ref, { e: ref.e, s: ref.s, x: ref.x, z: ref.z });
+    const key = ref.e.id + ':' + Math.round(ref.s / 5), now = performance.now();
+    if (key === g.key) return;
+    if (now - g.last < 120) { this.moved = true; return; }      // (again next frame)
+    g.key = key; g.last = now;
+    this.replan();
+    this.showTip(d.plan && d.plan.ok ? `Via <b>${esc(ref.e.name || ROADS[ref.e.cls][0])}</b>` : `<span class="warn">${d.plan ? d.plan.msg : ''}</span>`);
+  },
+  routeDrop(g) {
+    const d = this.draft;
+    if (!d) return;
+    this.replan();
+    if (!d.plan || !d.plan.ok) {
+      UI.toast(`${d.plan ? d.plan.msg : 'No way there.'} The line goes the way it went.`);
+      d.refs = g.before; this.replan();
+    }
+    $('#tooltip').hidden = true;
+  },
+
   // where in refs a new stop or via point fits best: where it adds the least to the way (as the crow flies);
   // a stop may also go on either end, a via point only between two stops
   bestSlot(refs, ref) {

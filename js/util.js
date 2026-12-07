@@ -60,6 +60,21 @@ class Heap {
 }
 
 // a polyline with cumulative distances, for paths that vehicles drive along
+// the nearest point of a polyline to (x, z), from distance `from` along it on: { s, d }
+function polyNearest(poly, x, z, from = 0) {
+  const p = poly.pts, c = poly.cum;
+  let best = { s: from, d: Infinity };
+  for (let i = 0; i < p.length - 1; i++) {
+    if (c[i + 1] < from) continue;
+    const a = p[i], b = p[i + 1], ex = b.x - a.x, ez = b.z - a.z, L2 = ex * ex + ez * ez || 1e-9;
+    let t = clamp(((x - a.x) * ex + (z - a.z) * ez) / L2, 0, 1);
+    if (c[i] + t * (c[i + 1] - c[i]) < from) t = (from - c[i]) / ((c[i + 1] - c[i]) || 1);
+    const d = Math.hypot(a.x + ex * t - x, a.z + ez * t - z);
+    if (d < best.d) best = { s: c[i] + t * (c[i + 1] - c[i]), d };
+  }
+  return best;
+}
+
 class Polyline {
   constructor(pts) {          // pts: [{x, y, z}]
     this.pts = pts;
