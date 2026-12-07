@@ -121,6 +121,18 @@ h1 { font-size: 56px; margin: 0; letter-spacing: -1px; }
 .side-panel { position: fixed; right: 10px; top: var(--below-top, 78px); width: 300px; max-height: calc(100vh - 160px); overflow-y: auto;
   padding: 12px; border-radius: 12px; background: rgba(255,255,255,.95); box-shadow: 0 4px 18px rgba(0,0,0,.15); z-index: 2; }
 #lines-panel { right: auto; left: 140px; width: 340px; }
+#route-panel { width: 320px; }
+.rp-row { display: flex; align-items: center; gap: 4px; padding: 3px 0; border-bottom: 1px solid #eef1f5; font-size: 13px; }
+.rp-row.hot { background: #fff6d6; }
+.rp-mark { width: 22px; text-align: center; font-weight: 700; color: #5b6878; }
+.rp-row.via .rp-mark { color: #2f8fe0; }
+.rp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.rp-name:hover { text-decoration: underline; }
+.rp-row.via .rp-name { font-style: italic; }
+.rp-row button { border: 0; background: #e8eef5; border-radius: 5px; padding: 2px 6px; font-size: 12px; }
+.rp-row button:disabled { opacity: .35; }
+.rp-row .rp-dir { min-width: 58px; font-weight: 600; }
+#rp-foot { margin-top: 6px; line-height: 1.4; }
 .ph { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
 .ph b { flex: 1; font-size: 15px; }
 .ph input { flex: 1; min-width: 0; font: inherit; font-weight: 700; font-size: 16px; border: 1px solid transparent; border-radius: 6px; padding: 3px 5px; }

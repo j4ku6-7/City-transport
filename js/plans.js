@@ -23,7 +23,7 @@ const Plans = {
   // a line's stops as Net.planLine wants them: built stops, or new spots (a stop built here since counts)
   lineRefs(p) {
     return p.refs.map((r) => {
-      if (r.via) return { via: true, e: r.e, s: r.s, x: r.x, z: r.z, name: 'via' };
+      if (r.via) return { via: true, e: r.e, s: r.s, x: r.x, z: r.z, name: 'via', only: r.only };
       if (r.id) return Net.stops.get(r.id) || null;
       const st = Net.stopNear(r.x, r.z, 6);
       return st || { e: r.e, s: r.s, x: r.x, z: r.z, name: r.name };
@@ -84,7 +84,7 @@ const Plans = {
 
   serialize() {
     return this.list.map((p) => p.kind === 'line'
-      ? { ...p, refs: p.refs.map((r) => (r.id ? { id: r.id, x: r.x, z: r.z, name: r.name } : { e: r.e.id, s: r.s, x: r.x, z: r.z, name: r.name, via: r.via || undefined })) }
+      ? { ...p, refs: p.refs.map((r) => (r.id ? { id: r.id, x: r.x, z: r.z, name: r.name } : { e: r.e.id, s: r.s, x: r.x, z: r.z, name: r.name, via: r.via || undefined, only: r.only })) }
       : { ...p });
   },
   // plans are kept only while the street data is the same as when they were drawn

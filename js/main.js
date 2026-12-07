@@ -308,6 +308,7 @@ const App = {
     this.bindLinePanel();
     this.bindPoles();
     this.bindPlans();
+    this.bindRoutePanel();
     // the tools and side panels start below the top bar, however many rows it wraps to
     const bar = $('#topbar'), place = () => document.documentElement.style.setProperty('--below-top', `${Math.round(bar.getBoundingClientRect().bottom + 8)}px`);
     new ResizeObserver(place).observe(bar); place();
@@ -581,6 +582,7 @@ const App = {
       else if (t === 'line' && this.shift) {
         // Shift: a via point, to steer the route along this street without a stop
         const mode = d ? d.mode : VEHICLES[this.model].mode, ref = this.viaAt(p, r, mode, d ? !!d.planned : this.planMode);
+        if (ref) ref.only = 0;                         // (the way out; the route points panel can change that)
         if (ref) {
           this.hover = { kind: 'via', ref };
           this.cursorAt(ref.x, ref.e.poly.at(ref.s).y, ref.z, 0x7fd4ff);
@@ -769,6 +771,51 @@ const App = {
     return ne ? { via: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z, name: 'via' } : null;
   },
 
+  // ---------- the route points panel: the stops and via points of the line being drawn or changed, in order ----------
+  drawRoutePanel() {
+    const d = this.draft, el = $('#route-panel');
+    el.hidden = !d || !d.refs.length;
+    if (el.hidden) { this.rpHot = null; return; }
+    const stops = d.refs.filter((r) => !r.via), first = stops[0], last = stops[stops.length - 1];
+    const DIR = { 0: '→ out', 1: '← back', undefined: '↔ both' };
+    let n = 0;
+    $('#rp-body').innerHTML = d.refs.map((r, i) => {
+      const via = !!r.via;
+      if (!via) n++;
+      const name = via ? `via ${esc(r.e.name || ROADS[r.e.cls][0])}` : `${esc(r.name || 'new stop')}${r.id ? '' : ' <span class="dim">(new)</span>'}`;
+      return `<div class="rp-row ${via ? 'via' : 'stop'} ${i === this.rpHot ? 'hot' : ''}" data-i="${i}">
+        <span class="rp-mark">${via ? '↪' : n}</span><span class="rp-name" title="Show it on the map">${name}</span>
+        ${via ? `<button class="rp-dir" title="Which way it steers: out (towards ${esc(last.name || 'the last stop')}), back (towards ${esc(first.name || 'the first stop')}) or both">${DIR[r.only]}</button>` : ''}
+        <button class="rp-up" title="Earlier" ${i ? '' : 'disabled'}>▲</button><button class="rp-down" title="Later" ${i < d.refs.length - 1 ? '' : 'disabled'}>▼</button>
+        <button class="rp-x" title="${via ? 'Take this via point off' : 'Take this stop off the line'}">✕</button></div>`;
+    }).join('');
+    $('#rp-foot').innerHTML = stops.length >= 2
+      ? `<b>→ out</b>: ${esc(first.name || 'first stop')} to ${esc(last.name || 'last stop')} (white) · <b>← back</b>: the other way (blue)<br>Via points only steer the line; they aren't stops. Drag the line or a via point on the map to move them.`
+      : 'Add a second stop to see the route.';
+  },
+  bindRoutePanel() {
+    const body = $('#rp-body'), row = (ev) => { const r = ev.target.closest('.rp-row'); return r ? +r.dataset.i : -1; };
+    body.addEventListener('click', (ev) => {
+      const d = this.draft, i = row(ev);
+      if (!d || i < 0) return;
+      const r = d.refs[i], b = ev.target.closest('button');
+      if (!b) { if (ev.target.closest('.rp-name')) this.flyTo({ x: r.x, y: r.e ? r.e.poly.at(r.s).y : r.y, z: r.z }, Math.min(this.camDist(), 700)); return; }
+      if (b.classList.contains('rp-dir')) r.only = r.only === 0 ? 1 : r.only === 1 ? undefined : 0;
+      else if (b.classList.contains('rp-up') && i > 0) [d.refs[i - 1], d.refs[i]] = [d.refs[i], d.refs[i - 1]];
+      else if (b.classList.contains('rp-down') && i < d.refs.length - 1) [d.refs[i + 1], d.refs[i]] = [d.refs[i], d.refs[i + 1]];
+      else if (b.classList.contains('rp-x')) {
+        const nStops = d.refs.filter((q) => !q.via).length;
+        if (!r.via && d.edit && nStops <= 2) { UI.toast('A line needs at least two stops: add another before taking this one off.'); return; }
+        d.refs.splice(i, 1);
+        if (!d.refs.some((q) => !q.via) && !d.edit) { this.cancelDraft(); return; }
+      }
+      this.rpHot = null;
+      this.replan();
+    });
+    body.addEventListener('mouseover', (ev) => { const i = row(ev); if (i !== this.rpHot) { this.rpHot = i < 0 ? null : i; this.drawPreview(); for (const el of body.children) el.classList.toggle('hot', +el.dataset.i === this.rpHot); } });
+    body.addEventListener('mouseleave', () => { this.rpHot = null; this.drawPreview(); for (const el of body.children) el.classList.remove('hot'); });
+  },
+
   // start changing a built line: it becomes the draft (Enter saves, Esc leaves it as it was)
   editLine(l) {
     this.closePanels();
@@ -826,6 +873,7 @@ const App = {
         from = at;
       }
       if (g.dir) slot = d.refs.length - slot;
+      ref.only = g.dir;                                // (it steers only the way that was dragged)
       d.refs.splice(Math.max(1, Math.min(slot, d.refs.length - 1)), 0, ref);
       g.ref = ref;
     }
@@ -881,6 +929,7 @@ const App = {
   cancelDraft() {
     this.draft = null;
     this.clearPreview();
+    this.drawRoutePanel();
     $('#line-types').hidden = this.tool !== 'line';
     this.hint();
   },
@@ -889,6 +938,7 @@ const App = {
     d.plan = d.refs.length >= 2 ? Net.planLine(d.mode, d.refs, d.model, { planned: !!d.planned }) : null;
     this.drawPreview();
     this.hint();
+    this.drawRoutePanel();
   },
   clearPreview() { for (const c of [...this.preview.children]) { this.preview.remove(c); c.geometry && c.geometry.dispose(); } },
   drawPreview() {
@@ -914,9 +964,19 @@ const App = {
     }
     d.refs.forEach((r, i) => {
       const y = r.e.poly.at(r.s).y;
+      if (i === this.rpHot) {
+        // (the point the mouse is on in the route points panel)
+        const hot = new THREE.Mesh(new THREE.RingGeometry(w * 3, w * 4, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd23f, depthTest: false, transparent: true }));
+        hot.position.set(r.x, y + 1.6, r.z); hot.renderOrder = 10; this.preview.add(hot);
+      }
       if (r.via) {
-        const dot = new THREE.Mesh(new THREE.CircleGeometry(w * 1.3, 16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x7fd4ff, depthTest: false, transparent: true }));
+        // coloured as the way it steers: the way out white, the way back blue, both: white ringed blue
+        const dot = new THREE.Mesh(new THREE.CircleGeometry(w * 1.3, 16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: r.only === 1 ? 0x9fd8ff : 0xffffff, depthTest: false, transparent: true }));
         dot.position.set(r.x, y + 1.5, r.z); dot.renderOrder = 9; this.preview.add(dot);
+        if (r.only === undefined) {
+          const ring = new THREE.Mesh(new THREE.RingGeometry(w * 1.3, w * 1.9, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x5ab8ff, depthTest: false, transparent: true }));
+          ring.position.set(r.x, y + 1.5, r.z); ring.renderOrder = 9; this.preview.add(ring);
+        }
         return;
       }
       const ring = new THREE.Mesh(new THREE.RingGeometry(w * 1.6, w * 2.6, 24).rotateX(-Math.PI / 2),
@@ -967,9 +1027,9 @@ const App = {
     while (d.refs[d.refs.length - 1].via) d.refs.pop();
     const c = this.draftCost();
     if (d.planned && !d.edit) {
-      Plans.add({ kind: 'line', mode: d.mode, model: d.model, n: c.n, refs: d.refs.map((r) => (r.id ? { id: r.id, x: r.x, z: r.z, name: r.name } : { e: r.e, s: r.s, x: r.x, z: r.z, name: r.name, via: r.via || undefined })) });
+      Plans.add({ kind: 'line', mode: d.mode, model: d.model, n: c.n, refs: d.refs.map((r) => (r.id ? { id: r.id, x: r.x, z: r.z, name: r.name } : { e: r.e, s: r.s, x: r.x, z: r.z, name: r.name, via: r.via || undefined, only: r.only })) });
       UI.toast(`Planned a ${MODES[d.mode].name.toLowerCase()} line with ${d.refs.filter((r) => !r.via).length} stops. Build it from 📐 Plans.`);
-      this.draft = null; this.clearPreview(); this.hint();
+      this.cancelDraft();
       return;
     }
     if (Game.money < c.total) { UI.toast(`Not enough money: this needs ${money(c.total)}.`); return; }
@@ -985,14 +1045,14 @@ const App = {
       Game.spend(c.build, 'built');
       Net.changed();
       UI.toast(`Line ${esc(line.name)} now runs ${esc(stops[0].name)} – ${esc(stops[stops.length - 1].name)}.`);
-      this.draft = null; this.clearPreview();
+      this.cancelDraft();
       this.setTool('select'); this.openLine(line);
       return;
     }
     const line = Net.addLine(d.plan, d.refs, d.model, c.n);
     Game.spend(c.build, 'built'); Game.spend(c.vehicles, 'bought');
     UI.toast(`Line <b>${esc(line.name)}</b> opened with ${c.n} vehicle${c.n > 1 ? 's' : ''}. Adjust how many in its panel.`);
-    this.draft = null; this.clearPreview();
+    this.cancelDraft();
     this.setTool('select');
     this.openLine(line);
   },
@@ -1024,8 +1084,8 @@ const App = {
           h += d.planned ? `${what} · <b class="plan">📐 plan: free</b> (${money(c.total)} to build now)` : `${what} · <b class="${Game.money >= c.total ? 'good' : 'bad'}">${money(c.total)}</b>`;
         }
         h += d.edit
-          ? '<br><span class="dim">Click a street or stop to add it where it fits · click a stop of the line to take it off · <b>Shift+click</b> a street to route the line along it · Enter saves · Esc cancels</span>'
-          : '<br><span class="dim">Click to add stops · click one again to take it off · <b>Shift+click</b> a street to route the line along it · right-click or Backspace removes the last · Enter finishes · Esc cancels</span>';
+          ? '<br><span class="dim">Click a street or stop to add it where it fits · click a stop of the line to take it off · <b>drag the line</b> (or Shift+click a street) to send it another way · Enter saves · Esc cancels</span>'
+          : '<br><span class="dim">Click to add stops · click one again to take it off · <b>drag the line</b> (or Shift+click a street) to send it another way · right-click or Backspace removes the last · Enter finishes · Esc cancels</span>';
       }
     } else if (this.tool === 'stop' && this.moving) h = `Moving <b>${esc(this.moving.name)}</b>: click a street to put it there (${money(MOVE_COST)}); its lines are rerouted. Esc leaves it where it is.`;
     else if (this.tool === 'stop') h = `Click a street to build a stop (${money(STOP_COST)}). Lines through it are drawn with the Line tool; or just click streets with the Line tool and stops come with it.`;

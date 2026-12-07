@@ -157,7 +157,9 @@ const Net = {
       }
       return { pieces, stopS, kept };
     };
-    const fwd = [...refs.keys()], back = [...fwd].reverse();
+    // a via point with only: 0 steers just the way out, only: 1 just the way back (else both)
+    const all = [...refs.keys()];
+    const fwd = all.filter((i) => !(refs[i].via && refs[i].only === 1)), back = all.filter((i) => !(refs[i].via && refs[i].only === 0)).reverse();
     out.oneWay = [];
     for (const order of [fwd, back]) {
       const L = legs(order, order === back && mode !== 'tram');
@@ -319,16 +321,17 @@ const Net = {
   },
 
   // a line's stops and via points in order, as planLine takes them
+  // (via points are copies: changing the draft leaves the line as it is until it's saved)
   lineRefs(line) {
     const out = [], via = line.via || [];
-    line.stops.forEach((id, i) => { for (const v of via) if (v.k === i) out.push(v); out.push(this.stops.get(id)); });
+    line.stops.forEach((id, i) => { for (const v of via) if (v.k === i) out.push({ ...v }); out.push(this.stops.get(id)); });
     return out;
   },
   // the via points among refs, each with k: how many stops come before it
   viaOf(refs) {
     const out = [];
     let k = 0;
-    for (const r of refs) if (r.via) out.push({ via: true, k, e: r.e, s: r.s, x: r.x, z: r.z, name: 'via' }); else k++;
+    for (const r of refs) if (r.via) out.push({ via: true, k, e: r.e, s: r.s, x: r.x, z: r.z, name: 'via', only: r.only }); else k++;
     return out.filter((v) => v.k > 0 && v.k < k);
   },
   addLine(plan, refs, model, count) {

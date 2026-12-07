@@ -575,7 +575,7 @@ const Game = {
       fare: this.fare, weather: this.weather, seed: this.seed, history: this.history, dayOver: this.dayOver,
       stops: Net.stopList().map((s) => ({ id: s.id, x: +s.x.toFixed(2), z: +s.z.toFixed(2), e: s.e.id, s: +s.s.toFixed(2), name: s.name, platform: s.platform })),
       lines: Net.lines.map((l) => ({ id: l.id, name: l.name, color: l.color, mode: l.mode, model: l.model, stops: l.stops, n: l.n, offpeak: l.offpeak,
-        via: (l.via || []).map((v) => ({ k: v.k, e: v.e.id, s: +v.s.toFixed(2), x: +v.x.toFixed(2), z: +v.z.toFixed(2) })) })),
+        via: (l.via || []).map((v) => ({ k: v.k, e: v.e.id, s: +v.s.toFixed(2), x: +v.x.toFixed(2), z: +v.z.toFixed(2), only: v.only })) })),
       track: [...Net.track], turns: [...Net.turns], wire: [...Net.wire], lane: [...Net.lane], nextStop: Net.nextStop, nextLine: Net.nextLine,
       // where the map was and which street data it used, so a save survives the map being enlarged or re-downloaded
       bbox: this.map.bbox, data: this.dataStamp(), poles: OH.serialize(), plans: typeof Plans !== 'undefined' ? Plans.serialize() : [], nextPlan: typeof Plans !== 'undefined' ? Plans.next : 1,
@@ -629,7 +629,7 @@ const Game = {
       line.via = (ld.via || []).map((v) => {
         let [x, z] = move ? move(v.x, v.z) : [v.x, v.z], e = sameData ? City.edges[v.e] : null, s = v.s;
         if (!e) { const ne = City.nearestEdge(x, z, 20, (q) => !q.tunnel && q.cls !== 0); if (!ne) return null; e = ne.e; s = ne.s; x = ne.x; z = ne.z; }
-        return { via: true, k: Math.min(v.k, line.stops.length - 1), e, s, x, z, name: 'via' };
+        return { via: true, k: Math.min(v.k, line.stops.length - 1), e, s, x, z, name: 'via', only: v.only };
       }).filter((v) => v && v.k > 0);
       if ((!sameData || (d.v || 1) < 2) && line.stops.length >= 2 && line.mode !== 'bus') {
         // track and wires this line ran on were paid for: lay them again where the new streets need them
