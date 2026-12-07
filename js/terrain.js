@@ -199,9 +199,10 @@ const Terrain = {
   splitPE(h0, h1, h2, h3) { return Math.abs(h0 - h3) < Math.abs(h1 - h2); },
 
   // the ground surface over cells i0..i1-1, j0..j1-1 (refined cells with their fine points); uv(x, z) -> [u, v].
-  // step > 1: only every step-th grid point, for far away (and no refined cells); plain: no refined cells.
+  // step > 1: only every step-th grid point, for far away (and no refined cells); plain: no refined cells;
+  // fs: in refined cells only every fs-th fine point (2: 5 m instead of 2.5 m, a little further away).
   // skirt: a strip hanging that far down round the edge, to hide the cracks where it meets a piece drawn coarser or finer
-  surface(i0, j0, i1, j1, uv, { step = 1, plain = false, skirt = 0 } = {}) {
+  surface(i0, j0, i1, j1, uv, { step = 1, plain = false, skirt = 0, fs = 1 } = {}) {
     const nx = this.nx, c = this.cell, F = this.F, fc = c / F;
     const pos = [], tex = [], nor = [], idx = [];
     const normal = (x, z, e) => {
@@ -220,7 +221,8 @@ const Terrain = {
       const dx = (H[j * nx + ib] - H[j * nx + ia]) / ((ib - ia) * c), dz = (H[jb * nx + i] - H[ja * nx + i]) / ((jb - ja) * c);
       const l = Math.hypot(dx, 1, dz); n3[0] = -dx / l; n3[1] = 1 / l; n3[2] = -dz / l; return n3;
     };
-    for (const j of rows) for (const i of cols) add(i * c, H[j * nx + i], j * c, gridNormal(i, j));
+    // (where a grid point is in refined ground, its fine height: the coarse drawing keeps to the graded streets)
+    for (const j of rows) for (const i of cols) { const f = this.fine.getXY(i * F, j * F); add(i * c, f !== undefined ? f : H[j * nx + i], j * c, gridNormal(i, j)); }
     const fine = step === 1 && !plain && this.R;
     // the tile's fine points in flat arrays (one row and column of margin): heights, and their vertex once added
     const fmap = this.fine, fnx = this.fnx, LW = (i1 - i0) * F + 3, LH = (j1 - j0) * F + 3, fi0 = i0 * F - 1, fj0 = j0 * F - 1;
@@ -254,9 +256,9 @@ const Terrain = {
     for (let r = 0; r < rows.length - 1; r++) for (let q = 0; q < w - 1; q++) {
       const i = cols[q], j = rows[r];
       if (fine && this.R[j * (nx - 1) + i]) {
-        for (let b = 0; b < F; b++) for (let a = 0; a < F; a++) {
+        for (let b = 0; b < F; b += fs) for (let a = 0; a < F; a += fs) {
           const fi = i * F + a, fj = j * F + b;
-          const p = fv(fi, fj), q2 = fv(fi + 1, fj), d = fv(fi, fj + 1), e = fv(fi + 1, fj + 1);
+          const p = fv(fi, fj), q2 = fv(fi + fs, fj), d = fv(fi, fj + fs), e = fv(fi + fs, fj + fs);
           if (this.splitPE(pos[3 * p + 1], pos[3 * q2 + 1], pos[3 * d + 1], pos[3 * e + 1])) idx.push(p, d, e, p, e, q2);
           else idx.push(p, d, q2, q2, d, e);
         }
@@ -305,14 +307,30 @@ const Terrain = {
   },
 
   // ---------- the ground, in tiles drawn finer the closer they are ----------
-  // Each Lod.TILE-metre tile is drawn at one of three levels: 0 every 4th grid point (40 m), 1 the plain grid,
-  // 2 the grid with its refined 2.5 m cells. Level 0 of every tile is built at load; the finer ones the first
-  // time the camera comes near, a few milliseconds' worth per frame, nearest first.
-  NEAR: 2200, MID: 7500,           // metres from the camera: level 2 within NEAR, level 1 within MID
+  // Each Lod.TILE-metre tile is drawn at one of five levels: 0 every 4th grid point (40 m), 1 every other (20 m),
+  // 2 the plain 10 m grid, 3 with its refined cells at 5 m, 4 at their full 2.5 m. Level 0 of every tile is built
+  // at load; the finer ones the first time the camera comes near, a few milliseconds' worth per frame, nearest first.
+  LEVELS: [Infinity, 7500, 3500, 2000, 800],     // metres from the camera within which each level is wanted
+  LEVEL_OPTS: [{ step: 4, plain: true }, { step: 2, plain: true }, { step: 1, plain: true }, { fs: 2 }, { fs: 1 }],
   buildMesh(texture) {
     const W = this.W, D = this.D, c = this.cell, T = Math.round(Lod.TILE / c);
     this.uv = (x, z) => [x / W, 1 - z / D];
     this.material = new THREE.MeshLambertMaterial({ map: texture });
+    // the sharper patch of map round the camera (setDetail) is drawn by the ground itself, in place of the map
+    // there, rather than as a second copy of the ground on top
+    const U = this.detailU = { detailMap: { value: null }, detailRect: { value: new THREE.Vector4(0, 0, 1, 0) } };
+    this.material.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, U);
+      sh.vertexShader = 'varying vec2 vWorldXZ;\n' + sh.vertexShader.replace('#include <project_vertex>',
+        '#include <project_vertex>\n  vWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+      sh.fragmentShader = 'uniform sampler2D detailMap;\nuniform vec4 detailRect;\nvarying vec2 vWorldXZ;\n' + sh.fragmentShader.replace('#include <map_fragment>', `
+        #ifdef USE_MAP
+          vec4 sampledDiffuseColor = texture2D(map, vUv);
+          vec2 du = (vWorldXZ - detailRect.xy) / detailRect.z;
+          if (detailRect.w > 0.5 && du.x >= 0.0 && du.x <= 1.0 && du.y >= 0.0 && du.y <= 1.0) sampledDiffuseColor = texture2D(detailMap, vec2(du.x, 1.0 - du.y));
+          diffuseColor *= sampledDiffuseColor;
+        #endif`);
+    };
     const grp = new THREE.Group();
     grp.name = 'ground';
     this.tiles = [];
@@ -330,7 +348,7 @@ const Terrain = {
       }
       for (let j = j0; j <= j1; j += 4) for (let i = i0; i <= i1; i += 4) { ysum += this.H[j * this.nx + i]; yn++; }
       const t = { i0, j0, i1, j1, x: (i0 + i1) / 2 * c, z: (j0 + j1) / 2 * c, y: ysum / yn, r: Math.hypot(i1 - i0, j1 - j0) * c / 2,
-        skirt: dev + 12, geo: [null, null, null], level: 0, over: null, refined: false };
+        skirt: dev + 12, geo: [null, null, null, null, null], level: 0, over: null, refined: false };
       for (let j = j0; j < j1 && !t.refined; j++) for (let i = i0; i < i1; i++) if (this.R[j * (this.nx - 1) + i]) { t.refined = true; break; }
       t.geo[0] = this.tileGeometry(t, 0);
       t.mesh = new THREE.Mesh(t.geo[0], this.material);
@@ -340,18 +358,18 @@ const Terrain = {
     return grp;
   },
   tileGeometry(t, level) {
-    return this.surface(t.i0, t.j0, t.i1, t.j1, this.uv, { step: level ? 1 : 4, plain: level < 2, skirt: t.skirt });
+    return this.surface(t.i0, t.j0, t.i1, t.j1, this.uv, { ...this.LEVEL_OPTS[level], skirt: t.skirt });
   },
-  // the level each tile should be at for a camera at c; rect: a box of the map that must be drawn at full detail
-  updateLod(c, rect) {
+  // the level each tile should be at for a camera at c
+  updateLod(c) {
     if (!this.tiles) return;
-    const t0 = performance.now(), cs = this.cell;
+    const t0 = performance.now();
     const list = this.tiles.map((t) => ({ t, d: Lod.dist(t, c) })).sort((a, b) => a.d - b.d);
     this.lodPending = false;
     for (const { t, d } of list) {
-      let want = d < this.NEAR ? 2 : d < this.MID ? 1 : 0;
-      if (rect && t.i0 * cs < rect.x1 && t.i1 * cs > rect.x0 && t.j0 * cs < rect.z1 && t.j1 * cs > rect.z0) want = 2;
-      if (want === 2 && !t.refined) want = 1;
+      let want = 0;
+      while (want < 4 && d < this.LEVELS[want + 1]) want++;
+      if (want > 2 && !t.refined) want = 2;
       if (!t.geo[want]) {
         if (performance.now() - t0 < 10) t.geo[want] = this.tileGeometry(t, want);
         else this.lodPending = true;
@@ -360,16 +378,14 @@ const Terrain = {
       let l = want; while (!t.geo[l]) l--;
       if (l !== t.level) { t.level = l; t.mesh.geometry = t.geo[l]; if (t.over) t.over.geometry = t.geo[l]; }
       // let go of detail well out of range (a little past where it's wanted, so it isn't rebuilt back and forth)
-      if (t.geo[2] && l < 2 && d > this.NEAR * 1.6 && !(rect && want === 2)) { t.geo[2].dispose(); t.geo[2] = null; }
-      if (t.geo[1] && l < 1 && d > this.MID * 1.3) { t.geo[1].dispose(); t.geo[1] = null; }
+      for (let v = 1; v <= 4; v++) if (t.geo[v] && l < v && d > this.LEVELS[v] * 1.4) { t.geo[v].dispose(); t.geo[v] = null; }
     }
   },
 
-  // a square piece of the ground surface, (x0, z0) to (x0 + size, z0 + size), with its own 0..1 texture coordinates
-  patchGeometry(x0, z0, size) {
-    const c = this.cell, i0 = Math.max(0, Math.floor(x0 / c)), j0 = Math.max(0, Math.floor(z0 / c));
-    const i1 = Math.min(this.nx - 1, Math.ceil((x0 + size) / c)), j1 = Math.min(this.nz - 1, Math.ceil((z0 + size) / c));
-    return this.surface(i0, j0, i1, j1, (x, z) => [(x - x0) / size, 1 - (z - z0) / size]);
+  // show tex over the square (x0, z0) to (x0 + size, z0 + size) of the ground, in place of the map (on: false hides it)
+  setDetail(tex, x0, z0, size, on) {
+    const U = this.detailU;
+    U.detailMap.value = tex; U.detailRect.value.set(x0, z0, size, on && tex ? 1 : 0);
   },
 
   // the same surface, for a see-through overlay (demand map)

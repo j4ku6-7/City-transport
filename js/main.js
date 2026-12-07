@@ -264,11 +264,10 @@ const App = {
     tex.encoding = THREE.sRGBEncoding !== undefined ? tex.encoding : tex.encoding;
     scene.add(Terrain.buildMesh(tex), Terrain.buildSkirt(), City.buildRoads(), City.buildBuildings(), City.buildTrees());
     // a sharper patch of ground round the camera, repainted as it moves
-    this.detail = { cv: document.createElement('canvas'), size: 1600, x0: null, z0: null, mesh: null };
+    this.detail = { cv: document.createElement('canvas'), size: 1600, x0: null, z0: null, on: false };
     this.detail.cv.width = this.detail.cv.height = Math.min(2048, renderer.capabilities.maxTextureSize);
     this.detail.tex = new THREE.CanvasTexture(this.detail.cv);
     this.detail.tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    this.detail.mat = new THREE.MeshLambertMaterial({ map: this.detail.tex, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     this.demandCv = document.createElement('canvas');
     this.demandTex = new THREE.CanvasTexture(this.demandCv);
     this.demandMesh = Terrain.overlayMesh(this.demandTex); this.demandMesh.visible = false; scene.add(this.demandMesh);
@@ -1140,7 +1139,7 @@ const App = {
     Render.updatePeople(dt);
     this.drawDemand();
     this.updateDetail();
-    { const D = this.detail; Lod.update(this.camera, D.mesh && D.mesh.visible ? { x0: D.x0, z0: D.z0, x1: D.x0 + D.size, z1: D.z0 + D.size } : null); }
+    Lod.update(this.camera);
     this.drawPlans();
     this.lighting(dt);
     this.updateCamera(dt);
@@ -1170,16 +1169,14 @@ const App = {
   // the detail patch: centred on a 400 m grid near what the camera looks at, shown when close enough to matter
   updateDetail() {
     const D = this.detail, t = this.controls.target, near = this.camDist() < 2600;
-    if (D.mesh) D.mesh.visible = near;
+    if (near !== D.on) { D.on = near; Terrain.setDetail(D.tex, D.x0, D.z0, D.size, near && D.x0 !== null); }
     if (!near) return;
     const G = 400, x0 = Math.round(t.x / G) * G - D.size / 2, z0 = Math.round(t.z / G) * G - D.size / 2;
     if (x0 === D.x0 && z0 === D.z0) return;
     D.x0 = x0; D.z0 = z0;
     City.groundDetail(D.cv, x0, z0, D.size);
     D.tex.needsUpdate = true;
-    if (D.mesh) { this.scene.remove(D.mesh); D.mesh.geometry.dispose(); }
-    D.mesh = new THREE.Mesh(Terrain.patchGeometry(x0, z0, D.size), D.mat);
-    this.scene.add(D.mesh);
+    Terrain.setDetail(D.tex, x0, z0, D.size, true);
   },
 
   // sun, sky and street lights follow the clock and the weather

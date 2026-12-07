@@ -972,6 +972,8 @@ const City = {
   // Streets as 3D surfaces laid on the ground (sharp at any zoom, unlike the ground texture): asphalt (paving in
   // pedestrian zones), raised pavements with kerbs either side, cut back at junctions, round patches so junctions
   // close up, dashed centre lines on two-way main roads, and bridges with a deck, parapets and piers.
+  ROADS_NEAR: 1800,                // metres: streets drawn in full within this, plainer beyond
+  TREES_NEAR: 1200,                // metres: trees in full within this, cruder out to 3.5 km
   buildRoads() {
     // one shade per rank (below), so that pieces of one rank overlapping at a junction can't flicker between two
     const ASPHALT = [0x676a6f, 0x676a6f, 0x676a6f, 0x676a6f, 0x6d7075, 0x6d7075, 0x6d7075, 0x86857f, 0xb9ad9a, 0x717376, 0x717376];
@@ -1419,6 +1421,27 @@ const City = {
       if (j.g) fill(j.ring, hex, 0.15); else fan(j.c, j.ring, hex);
     }
 
+    // ---- far away the same streets plainer: a strip every 12 m or so from end to end (over the junctions too, so
+    // no junction surfaces), pavements as flat strips beside it, no kerbs or walls; decks as their tops
+    const farTiles = new Map();
+    for (const e of this.edges) {
+      if (!road(e)) continue;
+      const q = e.poly.at(e.len / 2), k = Lod.tileOf(q.x, q.z);
+      let FR = farTiles.get(k);
+      if (!FR) farTiles.set(k, FR = [layer(), layer(), layer(), layer(), layer()]);
+      const n = Math.max(1, Math.ceil(e.len / 12)), pts = [], w = e.width / 2, L = lift(e.cls);
+      for (let i = 0; i <= n; i++) {
+        const s = e.len * i / n, p = e.poly.at(s);
+        pts.push({ x: p.x, z: p.z, y: e.bridge ? p.y : this.profY(e, s) });
+      }
+      B = FR[rank(e.cls)];
+      flatStrip(pts, -w, w, L, ASPHALT[e.cls] ?? ASPHALT[6]);
+      if (hasPavement(e) || e.bridge) {
+        const h = hasPavement(e) ? 2.2 : 1, hex = e.bridge ? CONCRETE : PAVE;
+        B = FR[0]; flatStrip(pts, -w - h, -w, L + 0.1, hex); flatStrip(pts, w, w + h, L + 0.1, hex);
+      }
+    }
+
     const grp = new THREE.Group();
     // the ground's normal, for whatever lies on it: every piece over the same spot is lit the same
     const groundNormal = (x, z) => {
@@ -1446,7 +1469,16 @@ const City = {
       if (t.S.P.length) tg.add(new THREE.Mesh(geo(t.S.P, t.S.C, t.S.I, t.S.G), vergeMat));
       t.R.forEach((R, r) => { if (R.P.length) tg.add(new THREE.Mesh(geo(R.P, R.C, R.I, R.G), rankMat[r])); });
       if (!tg.children.length) continue;
-      grp.add(tg); Lod.add(tg, c.x, c.z, 7000);                       // streets: out to 7 km (then the ground map)
+      grp.add(tg); Lod.add(tg, c.x, c.z, this.ROADS_NEAR);           // streets in full near by ...
+    }
+    for (const [k, FR] of farTiles) {
+      const c = Lod.tileCentre(k), tg = new THREE.Group();
+      FR.forEach((R, r) => { if (R.P.length) tg.add(new THREE.Mesh(geo(R.P, R.C, R.I), rankMat[r])); });
+      if (!tg.children.length) continue;
+      grp.add(tg); Lod.add(tg, c.x, c.z, 7000, this.ROADS_NEAR);   // ... plainer out to 7 km (then the ground map)
+    }
+    for (const [k, t] of tiles) {
+      const c = Lod.tileCentre(k);
       if (t.M.P.length) { const mk = new THREE.Mesh(geo(t.M.P, null, t.M.I), markMat); grp.add(mk); Lod.add(mk, c.x, c.z, 1500); }
     }
     if (piers.length) {
@@ -1547,8 +1579,8 @@ const City = {
       if (pts.length > 3 * 60000) break;
     }
     // one instanced mesh per tile, left out beyond a few km
-    const geo = new THREE.IcosahedronGeometry(1, 0);
-    geo.translate(0, 1, 0);
+    const geo = new THREE.IcosahedronGeometry(1, 0), farGeo = new THREE.OctahedronGeometry(1, 0);
+    geo.translate(0, 1, 0); farGeo.translate(0, 1, 0);
     const mat = new THREE.MeshLambertMaterial({ color: 0xffffff }), byTile = new Map();
     for (let i = 0; i < pts.length; i += 3) {
       const k = Lod.tileOf(pts[i], pts[i + 1]);
@@ -1571,7 +1603,11 @@ const City = {
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       const ct = Lod.tileCentre(k);
-      grp.add(mesh); Lod.add(mesh, ct.x, ct.z, 3500);
+      grp.add(mesh); Lod.add(mesh, ct.x, ct.z, this.TREES_NEAR);
+      // further off the same trees cruder (8 faces, not 20), sharing their places and colours
+      const far = new THREE.InstancedMesh(farGeo, mat, list.length);
+      far.instanceMatrix = mesh.instanceMatrix; far.instanceColor = mesh.instanceColor;
+      grp.add(far); Lod.add(far, ct.x, ct.z, 3500, this.TREES_NEAR);
     }
     grp.name = 'trees';
     return grp;
