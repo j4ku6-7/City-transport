@@ -344,7 +344,8 @@ const App = {
     el.addEventListener('pointerdown', (e) => {
       if (this.poleDown(e)) { down = null; return; }
       down = { x: e.clientX, y: e.clientY, b: e.button };
-      this.grab = e.button === 0 ? this.routeGrab() : null;     // the line being drawn, under the pointer: may be dragged
+      // the line being drawn under the pointer, or a built one (to change): may be dragged
+      this.grab = e.button === 0 ? this.routeGrab() || this.lineGrab() : null;
       if (this.grab) this.controls.enabled = false;                // (so the camera doesn't turn instead)
     });
     el.addEventListener('pointerup', (e) => {
@@ -547,7 +548,7 @@ const App = {
       const l = !st && !v && Render.showLines ? this.lineAt(p, Math.max(Render.lineWidth * 1.5, r * 0.6)) : null;
       if (st) { this.hover = { kind: 'stop', st }; tip = this.stopTip(st); this.cursorAt(st.x, st.y, st.z, 0x3dff9a); }
       else if (v) { this.hover = { kind: 'vehicle', v }; tip = this.vehicleTip(v); }
-      else if (l) { this.hover = { kind: 'line', l }; Render.highlight(l); tip = this.lineTip(l); }
+      else if (l) { this.hover = { kind: 'line', l }; Render.highlight(l); tip = this.lineTip(l) + (t === 'select' ? '<br><span class="dim">Drag it to send it another way.</span>' : ''); }
       else if (t === 'remove') {
         const ne = City.nearestEdge(p.x, p.z, r, (e) => (Net.track.has(e.id) || Net.wire.has(e.id) || Net.lane.has(e.id)));
         if (ne) {
@@ -768,7 +769,25 @@ const App = {
     return ne ? { via: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z, name: 'via' } : null;
   },
 
+  // start changing a built line: it becomes the draft (Enter saves, Esc leaves it as it was)
+  editLine(l) {
+    this.closePanels();
+    this.setTool('line');
+    this.model = l.model; this.markPicker();
+    this.draft = { model: l.model, mode: l.mode, refs: Net.lineRefs(l), plan: null, edit: l };
+    $('#line-types').hidden = true;
+    this.replan();
+  },
+
   // ---------- dragging the line being drawn (or changed) to another way, as on a route planner ----------
+  // a built line under the pointer (with the select tool, the lines shown): dragging it starts changing it
+  lineGrab(p = this.pickGround()) {
+    if (this.tool !== 'select' || this.draft || !p || !Render.showLines) return null;
+    const r = clamp(this.camDist() / 60, 15, 60);
+    if (Net.stopNear(p.x, p.z, r)) return null;
+    const l = this.lineAt(p, Math.max(Render.lineWidth * 1.5, r * 0.6));
+    return l ? { line: l, p } : null;
+  },
   // what's under the pointer that could be dragged: a via point of the draft, or its route (the way there, away from
   // its stops); null if nothing. p: the ground point (else picked)
   routeGrab(p = this.pickGround()) {
@@ -777,25 +796,36 @@ const App = {
     const r = clamp(this.camDist() / 60, 15, 60);
     const dv = d.refs.find((q) => q.via && Math.hypot(q.x - p.x, q.z - p.z) < Math.max(12, r * 0.5));
     if (dv) return { ref: dv, p };
-    const poly = d.plan.dirs[0].poly, near = polyNearest(poly, p.x, p.z);
-    if (near.d > Math.max(8, r * 0.4)) return null;
+    // (either way the line runs: the way back may be on other streets)
+    let best = null;
+    d.plan.dirs.forEach((dir, k) => { const near = polyNearest(dir.poly, p.x, p.z); if (!best || near.d < best.d) best = { ...near, dir: k }; });
+    if (best.d > Math.max(10, r * 0.5, clamp(this.camDist() / 250, 2.5, 18) * 1.5)) return null;
     if (d.refs.some((q) => !q.via && Math.hypot(q.x - p.x, q.z - p.z) < Math.max(25, r * 0.7))) return null;
-    return { s: near.s, p };
+    return { s: best.s, dir: best.dir, p };
   },
   routeDragStart(g) {
+    if (g.line) {
+      // a built line: change it, and drag its route from where it was grabbed
+      this.editLine(g.line);
+      const g2 = this.routeGrab(g.p);
+      if (!g2) { this.cancelDraft(); this.setTool('select'); this.grab = null; this.controls.enabled = true; return; }
+      g2.fromLine = true; this.grab = g = g2;
+    }
     const d = this.draft;
     g.before = d.refs.slice();
     if (!g.ref) {
-      // a new via point, in among the stops and via points where it was grabbed along the way
-      const ref = this.viaAt(g.p, clamp(this.camDist() / 60, 15, 60), d.mode, !!d.planned);
+      // a new via point, in among the stops and via points where it was grabbed along the way (on the way back,
+      // they come in the other order)
+      const ref = this.viaAt(g.p, Math.max(40, clamp(this.camDist() / 60, 15, 60) * 2), d.mode, !!d.planned);
       if (!ref) { this.grab = null; this.controls.enabled = true; return; }
-      const poly = d.plan.dirs[0].poly;
-      let from = 0, slot = d.refs.length;
-      for (let i = 0; i < d.refs.length; i++) {
-        const at = polyNearest(poly, d.refs[i].x, d.refs[i].z, from).s;
+      const poly = d.plan.dirs[g.dir].poly, order = g.dir ? d.refs.slice().reverse() : d.refs;
+      let from = 0, slot = order.length;
+      for (let i = 0; i < order.length; i++) {
+        const at = polyNearest(poly, order[i].x, order[i].z, from).s;
         if (at > g.s) { slot = i; break; }
         from = at;
       }
+      if (g.dir) slot = d.refs.length - slot;
       d.refs.splice(Math.max(1, Math.min(slot, d.refs.length - 1)), 0, ref);
       g.ref = ref;
     }
@@ -825,7 +855,7 @@ const App = {
     if (!d.plan || !d.plan.ok) {
       UI.toast(`${d.plan ? d.plan.msg : 'No way there.'} The line goes the way it went.`);
       d.refs = g.before; this.replan();
-    }
+    } else if (g.fromLine) UI.toast(`Changing line <b>${esc(d.edit.name)}</b>: drag it more, <b>Enter</b> saves, <b>Esc</b> leaves it as it was.`);
     $('#tooltip').hidden = true;
   },
 
@@ -1079,13 +1109,7 @@ const App = {
       $('#lp-model').value = l.model;
     };
     $('#lp-edit').onclick = () => {
-      const l = this.panelLine;
-      this.closePanels();
-      this.setTool('line');
-      this.model = l.model; this.markPicker();
-      this.draft = { model: l.model, mode: l.mode, refs: Net.lineRefs(l), plan: null, edit: l };
-      $('#line-types').hidden = true;
-      this.replan();
+      this.editLine(this.panelLine);
       UI.toast('Changing the line: click streets or stops to add them where they fit, click a stop of the line to take it off, <b>Shift+click</b> a street to route the line along it. Enter saves.');
     };
     $('#lp-remove').onclick = () => {
