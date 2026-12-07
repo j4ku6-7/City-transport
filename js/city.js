@@ -239,6 +239,8 @@ const City = {
   // important first: a side street meets a main road at the main road's height, not the other way round. Then
   // the ground under each street is made its height, and sloped off beside it to meet the ground around.
   IMPORTANCE: [0, 1, 2, 2, 3, 3, 4, 5, 7, 4, 6, 5],             // by class: lower first
+  // the steepest grade each class of street is built to (motorway .. tramway)
+  GRADE: [0.055, 0.07, 0.08, 0.1, 0.12, 0.2, 0.24, 0.24, 0.35, 0.12, 0.25, 0.08],
   SMOOTH: [60, 50, 40, 40, 32, 28, 22, 16, 14, 28, 14, 30],      // metres: a bump about this long is smoothed out
   grade() {
     const T = Terrain, imp = (e) => this.IMPORTANCE[e.cls], H = 2;
@@ -256,10 +258,14 @@ const City = {
         // leaving node n, heading u
         const n = atEnd ? (it.fwd ? it.e.b : it.e.a) : (it.fwd ? it.e.a : it.e.b);
         const back = atEnd ? away(it.e, !it.fwd) : away(it.e, it.fwd), u = [-back[0], -back[1]];
-        let best = null, bc = 0.72;
+        // (off the end of a bridge or tunnel on into whatever street goes on from it, however important: the
+        // deck has no ground of its own, and its end would otherwise hang wherever the deck happened to point)
+        const air = it.e.bridge || it.e.tunnel;
+        let best = null, bc = air ? 0.3 : 0.72;
         for (const j of n.adj) {
-          if (done.has(j.e.id) || Math.abs(imp(j.e) - imp(items[0].e)) > 1) continue;
-          const v = away(j.e, j.fwd), c = u[0] * v[0] + u[1] * v[1] + (imp(j.e) === imp(items[0].e) ? 0.05 : 0);
+          const di = Math.abs(imp(j.e) - imp(items[0].e));
+          if (done.has(j.e.id) || (di > 1 && !air)) continue;
+          const v = away(j.e, j.fwd), c = u[0] * v[0] + u[1] * v[1] + (di === 0 ? 0.05 : 0) - (di > 1 ? 0.1 * (di - 1) : 0);
           if (c > bc) { bc = c; best = j; }
         }
         if (!best) return;
@@ -299,7 +305,7 @@ const City = {
       return y;
     };
     for (const items of roads) {
-      const w = [], g = [], at = [], also = new Map();   // at: [item, k, m] of each sample; also: the joints, as the next street's k = 0
+      const w = [], g = [], at = [], also = new Map(), G = [], ds = [];   // G: the steepest it may be; ds: the way from the sample before   // at: [item, k, m] of each sample; also: the joints, as the next street's k = 0
       items.forEach((it, ii) => {
         const e = it.e, m = Math.max(1, Math.ceil(e.len / H)), across = e.width * 0.3, air = e.bridge || e.tunnel;
         if (ii) also.set(w.length - 1, [it, 0, m]);
@@ -310,7 +316,7 @@ const City = {
             const y1 = T.height(q.x - q.dz * across, q.z + q.dx * across), y2 = T.height(q.x + q.dz * across, q.z - q.dx * across);
             y = Math.max(Math.min(y, y1), Math.min(Math.max(y, y1), y2));
           }
-          w.push(air ? 0 : 1); g.push(y); at.push([it, k, m]);
+          w.push(air ? 0 : 1); g.push(y); at.push([it, k, m]); G.push(this.GRADE[e.cls]); ds.push(k ? e.len / m : 0);
         }
       });
       // the ground just off a bridge's end sags where the laser sees past the abutment: count it less
@@ -321,7 +327,28 @@ const City = {
         return k === 0 ? (it.fwd ? it.e.a : it.e.b) : k === m ? (it.fwd ? it.e.b : it.e.a) : null;
       };
       for (let i = 0; i < w.length; i++) { const n = nodeAt(i); if (n && fixedY.has(n.id)) { w[i] = 1e6; g[i] = fixedY.get(n.id); } }
-      const L = this.SMOOTH[items[0].e.cls], Y = solve(w, g, Math.pow(L / (2 * Math.PI * H), 4));
+      const L = this.SMOOTH[items[0].e.cls], lam = Math.pow(L / (2 * Math.PI * H), 4);
+      let Y = solve(w, g, lam);
+      // readings well off the smooth line (a bump the laser saw: a lorry, a hedge, a heap) count less and less
+      for (let pass = 0; pass < 3; pass++) Y = solve(w.map((x, i) => (x >= 1e6 ? x : x / (1 + ((g[i] - Y[i]) / 1.5) ** 2))), g, lam);
+      // no steeper than such a street is built: where it is, an even ramp instead, halfway between cutting into the
+      // crest and filling up the dip (the lowest it may be is under every reading by the steepest grade from there,
+      // the highest over every one; the middle of the two keeps to that grade) ...
+      const n = Y.length, Up = Float64Array.from(Y), Lo = Float64Array.from(Y), Z = new Float64Array(n);
+      const step = (i) => Math.max(G[i], G[i - 1]) * ds[i];
+      for (let i = 1; i < n; i++) { Up[i] = Math.min(Up[i], Up[i - 1] + step(i)); Lo[i] = Math.max(Lo[i], Lo[i - 1] - step(i)); }
+      for (let i = n - 2; i >= 0; i--) { Up[i] = Math.min(Up[i], Up[i + 1] + step(i + 1)); Lo[i] = Math.max(Lo[i], Lo[i + 1] - step(i + 1)); }
+      for (let i = 0; i < n; i++) Z[i] = (Up[i] + Lo[i]) / 2;
+      // ... and within that grade of the junctions already settled, which stay where they are
+      if (w.some((x) => x >= 1e6)) {
+        const A = new Float64Array(n).fill(Infinity), B = new Float64Array(n).fill(-Infinity);
+        for (let i = 0; i < n; i++) if (w[i] >= 1e6) { A[i] = B[i] = g[i]; }
+        for (let i = 1; i < n; i++) { A[i] = Math.min(A[i], A[i - 1] + step(i)); B[i] = Math.max(B[i], B[i - 1] - step(i)); }
+        for (let i = n - 2; i >= 0; i--) { A[i] = Math.min(A[i], A[i + 1] + step(i + 1)); B[i] = Math.max(B[i], B[i + 1] - step(i + 1)); }
+        for (let i = 0; i < n; i++) Z[i] = B[i] > A[i] ? (A[i] + B[i]) / 2 : clamp(Z[i], B[i], A[i]);
+      }
+      // (rounded where the ramps meet the rest)
+      Y = solve(w.map((x) => (x >= 1e6 ? x : 1)), Array.from(Z, (z, i) => (w[i] >= 1e6 ? g[i] : z)), Math.pow(L * 0.5 / (2 * Math.PI * H), 4));
       // each street's profile, from its a end to its b end
       for (let i = 0; i < Y.length; i++) for (const [it, k, m] of also.has(i) ? [at[i], also.get(i)] : [at[i]]) {
         const e = it.e;
