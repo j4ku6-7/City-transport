@@ -356,7 +356,7 @@ const App = {
     el.addEventListener('pointermove', (e) => {
       this.mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
       this.mx = e.clientX; this.my = e.clientY;
-      this.moved = true;
+      this.moved = true; this.shift = e.shiftKey;
       this.poleMove();
     });
     el.addEventListener('pointerleave', () => { $('#tooltip').hidden = true; });
@@ -364,11 +364,12 @@ const App = {
     addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || $('#hud').hidden) return;
       const k = e.key.toLowerCase();
+      if (k === 'shift') { this.shift = true; this.moved = true; return; }
       if (this.poleKey(e, k)) return;
       if (['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) { this.keys.add(k); e.preventDefault(); return; }
       if (k === ' ') { this.setSpeed(this.speed === '0' ? (this.prevSpeed || '1') : '0'); e.preventDefault(); }
       else if (k === 't') this.setSpeed(this.speed === 'real' ? '1' : 'real');
-      else if (k >= '1' && k <= '7') this.setTool(['select', 'stop', 'line', 'track', 'lane', 'remove', 'poles'][+k - 1]);
+      else if (k >= '1' && k <= '8') this.setTool(['select', 'stop', 'line', 'track', 'lane', 'remove', 'poles', 'wire'][+k - 1]);
       else if (k === 'r') this.toggleLines();
       else if (k === 'p') this.toggleDemand();
       else if (k === 'l') this.setPlanMode();
@@ -378,7 +379,7 @@ const App = {
       else if (k === 'backspace' && this.tdraft) { this.undoTrack(); e.preventDefault(); }
       else if (k === 'escape') { if (this.draft) this.cancelDraft(); else if (this.tdraft) this.cancelTrack(); else { this.closePanels(); this.setTool('select'); } }
     });
-    addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+    addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); this.keys.delete(k); if (k === 'shift') { this.shift = false; this.moved = true; } });
     for (const b of document.querySelectorAll('#tools [data-tool]')) b.onclick = () => this.setTool(b.dataset.tool);
     for (const b of document.querySelectorAll('.speed button')) b.onclick = () => this.setSpeed(b.dataset.speed);
     $('#toggle-lines').onclick = () => this.toggleLines();
@@ -395,14 +396,48 @@ const App = {
 
   setTool(t) {
     if (this.draft && t !== 'line') this.cancelDraft();
-    if (this.tdraft && t !== 'track') this.cancelTrack();
+    if (this.tdraft && t !== this.tdraft.kind) this.cancelTrack();
     if (this.pe && t !== 'poles') { this.closePoles(false); UI.toast('Pole changes cancelled.'); }
+    this.moving = null;
     this.tool = t;
     for (const b of document.querySelectorAll('#tools [data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
     $('#line-types').hidden = t !== 'line' || !!this.draft;
     if (t !== 'select') this.closePanels();
     this.clearHover();
     this.hint();
+  },
+  // the vehicles a stop has to suit: trams need track at it, buses and trolleybuses a street they can use
+  moveMode(st) {
+    const ms = Net.linesAt(st).map((l) => l.mode);
+    return ms.includes('tram') ? 'tram' : ms.length ? 'bus' : null;
+  },
+  // put a stop somewhere else: every line through it must still be able to get there (with new overhead wire
+  // where a trolleybus or tram line now needs it)
+  moveStopTo(st, spot) {
+    const old = { e: st.e, s: st.s, x: st.x, z: st.z, y: st.y }, ls = Net.linesAt(st);
+    Object.assign(st, { e: spot.e, s: spot.s, x: spot.x, z: spot.z, y: spot.e.poly.at(spot.s).y });
+    const plans = ls.map((l) => Net.planLine(l.mode, Net.lineRefs(l), l.model));
+    const bad = plans.findIndex((p) => !p.ok);
+    const wire = [...new Map(plans.flatMap((p) => p.wire || []).map((e) => [e.id, e])).values()];
+    const cost = bad >= 0 ? 0 : MOVE_COST + wire.reduce((a, e) => a + e.len * WIRE_COST, 0) + (wire.length ? OH.autoLayout(wire.map((e) => e.id), true) : 0);
+    if (bad >= 0 || Game.money < cost) {
+      Object.assign(st, old);
+      UI.toast(bad >= 0 ? `Line ${esc(ls[bad].name)} can't get there: ${plans[bad].msg}` : `Not enough money: moving it needs ${money(cost)}.`);
+      return;
+    }
+    if (wire.length) Net.addWire(wire);
+    for (const l of ls) this.rerouted(l);
+    const lb = this.stopLabels.get(st); if (lb) { lb.remove(); this.stopLabels.delete(st); }
+    Game.spend(cost, 'built');
+    Net.changed();
+    UI.toast(`Moved <b>${esc(st.name)}</b>${ls.length ? `; line${ls.length > 1 ? 's' : ''} ${ls.map((l) => esc(l.name)).join(', ')} rerouted` : ''} (${money(cost)}).`);
+    this.setTool('select'); this.openStop(st);
+  },
+  // after a line's stops or route change: work out its paths again, and start its vehicles afresh from the ends
+  rerouted(line) {
+    Line.route(line);
+    for (const v of line.vehicles) { Game.dropRiders(v, 'rerouted'); v.state = 'parked'; v.s = 0; v.next = 0; v.span = undefined; v.sig = 0; Render.removeVehicle(v); }
+    line.lastDep = [-1e9, -1e9];
   },
 
   setSpeed(s) {
@@ -517,11 +552,34 @@ const App = {
         tip += ls.length ? `<br><span class="warn">Used by line ${ls.map((l) => l.name).join(', ')}. Take it out of those lines first (✎ Change stops).</span>` : `<br>Click to remove (${money(STOP_COST * 0.5)} back).`;
       }
       if (t === 'remove' && this.hover && this.hover.kind === 'line') tip += '<br>Click to remove this line and sell its vehicles.';
+    } else if (t === 'stop' && this.moving) {
+      // moving a stop: where it would go (it doesn't count as being in the way of itself)
+      const st = this.moving, spot = Net.stopSpot(p.x, p.z, this.moveMode(st), false, st);
+      if (spot.ok) {
+        this.hover = { kind: 'spot', spot };
+        this.cursorAt(spot.x, spot.e.poly.at(spot.s).y, spot.z, 0x7fd4ff);
+        tip = `Move <b>${esc(st.name)}</b> here · ${money(MOVE_COST)}<br><span class="dim">Esc: leave it where it is</span>`;
+      } else if (spot.msg) tip = `<span class="warn">${spot.msg}</span>`;
     } else if (t === 'stop' || t === 'line') {
-      const st = Net.stopNear(p.x, p.z, Math.max(25, r * 0.7));
-      if (st) { this.hover = { kind: 'stop', st }; this.cursorAt(st.x, st.y, st.z, 0x3dff9a); tip = this.stopTip(st); }
-      else {
-        const spot = Net.stopSpot(p.x, p.z, t === 'line' ? (this.draft ? this.draft.mode : VEHICLES[this.model].mode) : null, this.draft ? !!this.draft.planned : this.planMode);
+      const d = this.draft;
+      // a via point of the line being drawn: clicking it takes it off again
+      const dv = t === 'line' && d && d.refs.find((q) => q.via && Math.hypot(q.x - p.x, q.z - p.z) < Math.max(12, r * 0.5));
+      const st = !dv && !(t === 'line' && this.shift) && Net.stopNear(p.x, p.z, Math.max(25, r * 0.7));
+      if (dv) { this.hover = { kind: 'dvia', ref: dv }; this.cursorAt(dv.x, dv.e.poly.at(dv.s).y, dv.z, 0x7fd4ff); tip = 'Via point: click to take it off the route.'; }
+      else if (t === 'line' && this.shift) {
+        // Shift: a via point, to steer the route along this street without a stop
+        const mode = d ? d.mode : VEHICLES[this.model].mode, has = Net.hasFor(mode, { planned: d ? !!d.planned : this.planMode });
+        const ne = City.nearestEdge(p.x, p.z, r, (e) => !e.tunnel && e.cls !== 0 && (City.canUse(mode, e, true) || City.canUse(mode, e, false)) && (!has.require || has.require(e)));
+        if (ne) {
+          this.hover = { kind: 'via', ref: { via: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z, name: 'via' } };
+          this.cursorAt(ne.x, ne.e.poly.at(clamp(ne.s, 0, ne.e.len)).y, ne.z, 0x7fd4ff);
+          tip = `Route via <b>${esc(ne.e.name || ROADS[ne.e.cls][0])}</b>: the line runs along here, without stopping.`;
+        } else tip = `<span class="dim">Point at a street ${mode === 'tram' ? 'with track' : 'this line can use'}.</span>`;
+      } else if (st) {
+        this.hover = { kind: 'stop', st }; this.cursorAt(st.x, st.y, st.z, 0x3dff9a); tip = this.stopTip(st);
+        if (d && d.refs.some((q) => q === st || q.id === st.id)) tip += '<br><span class="warn">On this line: click to take it off.</span>';
+      } else {
+        const spot = Net.stopSpot(p.x, p.z, t === 'line' ? (d ? d.mode : VEHICLES[this.model].mode) : null, d ? !!d.planned : this.planMode);
         if (spot.ok) {
           this.hover = { kind: 'spot', spot };
           this.cursorAt(spot.x, spot.e.poly.at(spot.s).y, spot.z, 0xffffff);
@@ -529,7 +587,7 @@ const App = {
         } else if (spot.msg) tip = `<span class="warn">${spot.msg}</span>`;
       }
       if (t === 'line' && this.hover) this.previewNext();
-    } else if (t === 'track') {
+    } else if (t === 'track' || t === 'wire') {
       tip = this.trackHover(p, r);
     } else if (t === 'poles') {
       if (this.pe) tip = this.poleHover(p);
@@ -543,7 +601,7 @@ const App = {
           this.hoverMesh = Render.meshOf(pos, idx, new THREE.MeshBasicMaterial({ color: [0x3dff9a, 0xffc94d, 0xff4d4d][c.level], transparent: true, opacity: 0.5, depthTest: false }));
           this.hoverMesh.renderOrder = 9; this.scene.add(this.hoverMesh);
           tip = `Overhead wire · ${Math.round(run.L)} m · ${OH.supports(run).length} supports · ${['✓ passes the check', '<span class="warn">tight in places</span>', '<span class="bad">fails the check</span>'][c.level]}<br>Click to edit its supports.`;
-        } else tip = '<span class="dim">Point at a street with overhead wire. Wire is strung when you build a trolleybus or tram line.</span>';
+        } else tip = '<span class="dim">Point at a street with overhead wire. String it with the 🚎 Wire tool (8), or it comes with a new trolleybus or tram line.</span>';
       }
     } else if (t === 'lane') {
       const ne = City.nearestEdge(p.x, p.z, r, (e) => e.cls !== PED && e.cls !== TRAMWAY && e.cls !== 0);
@@ -594,6 +652,7 @@ const App = {
       else if (h.kind === 'line') this.openLine(h.l);
     } else if (t === 'stop') {
       if (!h || h.kind !== 'spot') return;
+      if (this.moving) { this.moveStopTo(this.moving, h.spot); return; }
       if (this.planMode) {
         Plans.add({ kind: 'stop', e: h.spot.e.id, s: h.spot.s, x: h.spot.x, z: h.spot.z, name: h.spot.name });
         UI.toast(`Planned stop <b>${esc(h.spot.name)}</b>.`);
@@ -604,7 +663,7 @@ const App = {
       Game.spend(STOP_COST, 'built');
       UI.toast(`Built stop <b>${esc(st.name)}</b>. Now draw a line through it with the <b>Line</b> tool.`);
     } else if (t === 'line') this.addDraftStop(h);
-    else if (t === 'track') this.trackClick();
+    else if (t === 'track' || t === 'wire') this.trackClick();
     else if (t === 'poles') {
       if (this.pe) this.poleClick(this.ground);
       else if (h && h.kind === 'run') this.openPoles(h.e);
@@ -665,16 +724,43 @@ const App = {
 
   addDraftStop(h) {
     if (!h) return;
-    const ref = h.kind === 'stop' ? h.st : h.kind === 'spot' ? h.spot : null;
+    if (h.kind === 'dvia') { const d = this.draft; d.refs.splice(d.refs.indexOf(h.ref), 1); this.replan(); return; }
+    const ref = h.kind === 'stop' ? h.st : h.kind === 'spot' ? h.spot : h.kind === 'via' ? h.ref : null;
     if (!ref) return;
-    if (!this.draft) this.draft = { model: this.model, mode: VEHICLES[this.model].mode, refs: [], plan: null, planned: this.planMode };
-    const d = this.draft;
-    if (d.refs.includes(ref) || (ref.id && d.refs.some((r) => r.id === ref.id))) { UI.toast('A line can\'t stop at the same stop twice.'); return; }
+    if (!this.draft) {
+      if (ref.via) { UI.toast('Start the line at a stop. Then Shift+click streets between stops to choose which way it goes.'); return; }
+      this.draft = { model: this.model, mode: VEHICLES[this.model].mode, refs: [], plan: null, planned: this.planMode };
+    }
+    const d = this.draft, nStops = () => d.refs.filter((r) => !r.via).length;
+    // a stop that's on the line already: take it off
+    const at = ref.via ? -1 : d.refs.findIndex((r) => r === ref || (ref.id && r.id === ref.id));
+    if (at >= 0) {
+      if (d.edit && nStops() <= 2) { UI.toast('A line needs at least two stops: add another before taking this one off.'); return; }
+      d.refs.splice(at, 1);
+      UI.toast(`Took <b>${esc(ref.name)}</b> off the line.`);
+      if (!nStops() && !d.edit) { this.cancelDraft(); return; }
+      this.replan();
+      return;
+    }
     // a new spot too close to another new spot in this draft
-    if (!ref.id && d.refs.some((r) => !r.id && Math.hypot(r.x - ref.x, r.z - ref.z) < STOP_GAP)) { UI.toast(`Keep stops ${STOP_GAP} m apart.`); return; }
-    d.refs.push(ref);
+    if (!ref.id && !ref.via && d.refs.some((r) => !r.id && !r.via && Math.hypot(r.x - ref.x, r.z - ref.z) < STOP_GAP)) { UI.toast(`Keep stops ${STOP_GAP} m apart.`); return; }
+    // drawing a new line, each click goes on the end; changing a line, it goes in where it's the least detour
+    if (d.edit && nStops() >= 2) d.refs.splice(this.bestSlot(d.refs, ref), 0, ref);
+    else d.refs.push(ref);
     $('#line-types').hidden = true;
     this.replan();
+  },
+  // where in refs a new stop or via point fits best: where it adds the least to the way (as the crow flies);
+  // a stop may also go on either end, a via point only between two stops
+  bestSlot(refs, ref) {
+    const D = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+    let best = refs.length, bc = Infinity;
+    if (!ref.via) { bc = D(refs[refs.length - 1], ref); if (D(ref, refs[0]) < bc) { bc = D(ref, refs[0]); best = 0; } }
+    for (let i = 1; i < refs.length; i++) {
+      const c = D(refs[i - 1], ref) + D(ref, refs[i]) - D(refs[i - 1], refs[i]);
+      if (c < bc) { bc = c; best = i; }
+    }
+    return best;
   },
   undoStop() {
     const d = this.draft;
@@ -719,6 +805,11 @@ const App = {
     }
     d.refs.forEach((r, i) => {
       const y = r.e.poly.at(r.s).y;
+      if (r.via) {
+        const dot = new THREE.Mesh(new THREE.CircleGeometry(w * 1.3, 16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x7fd4ff, depthTest: false, transparent: true }));
+        dot.position.set(r.x, y + 1.5, r.z); dot.renderOrder = 9; this.preview.add(dot);
+        return;
+      }
       const ring = new THREE.Mesh(new THREE.RingGeometry(w * 1.6, w * 2.6, 24).rotateX(-Math.PI / 2),
         new THREE.MeshBasicMaterial({ color: i === 0 ? 0x3dff9a : r.id ? 0xffffff : 0xffc94d, depthTest: false, transparent: true }));
       ring.position.set(r.x, y + 1.5, r.z); ring.renderOrder = 9; this.preview.add(ring);
@@ -727,8 +818,9 @@ const App = {
   // the dashed preview of the next leg, from the last stop to the hovered one
   previewNext() {
     const d = this.draft, h = this.hover;
-    if (!d || !d.refs.length || !h) return;
-    const ref = h.kind === 'stop' ? h.st : h.spot, last = d.refs[d.refs.length - 1];
+    if (!d || !d.refs.length || !h || h.kind === 'dvia' || (d.edit && d.refs.length >= 2)) return;
+    const ref = h.kind === 'stop' ? h.st : h.kind === 'via' ? h.ref : h.spot, last = d.refs[d.refs.length - 1];
+    if (d.refs.includes(ref) || (ref.id && d.refs.some((q) => q.id === ref.id))) return;
     if (ref === last) return;
     const r = City.route(d.mode, last, ref, Net.hasFor(d.mode, { planned: !!d.planned }));
     if (!r) { this.showTip(`<span class="warn">No way for a ${MODES[d.mode].name.toLowerCase()} from ${esc(last.name)} to here.</span>`); return; }
@@ -756,26 +848,28 @@ const App = {
   finishLine() {
     const d = this.draft;
     if (!d) return;
-    if (d.refs.length < 2) { UI.toast('A line needs at least two stops.'); return; }
+    if (d.refs.filter((r) => !r.via).length < 2) { UI.toast('A line needs at least two stops.'); return; }
     if (!d.plan || !d.plan.ok) { UI.toast(d.plan ? d.plan.msg : 'This line can\'t be routed.'); return; }
+    // (no via points before the first stop or after the last)
+    while (d.refs[0].via) d.refs.shift();
+    while (d.refs[d.refs.length - 1].via) d.refs.pop();
     const c = this.draftCost();
     if (d.planned && !d.edit) {
-      Plans.add({ kind: 'line', mode: d.mode, model: d.model, n: c.n, refs: d.refs.map((r) => (r.id ? { id: r.id, x: r.x, z: r.z, name: r.name } : { e: r.e, s: r.s, x: r.x, z: r.z, name: r.name })) });
-      UI.toast(`Planned a ${MODES[d.mode].name.toLowerCase()} line with ${d.refs.length} stops. Build it from 📐 Plans.`);
+      Plans.add({ kind: 'line', mode: d.mode, model: d.model, n: c.n, refs: d.refs.map((r) => (r.id ? { id: r.id, x: r.x, z: r.z, name: r.name } : { e: r.e, s: r.s, x: r.x, z: r.z, name: r.name, via: r.via || undefined })) });
+      UI.toast(`Planned a ${MODES[d.mode].name.toLowerCase()} line with ${d.refs.filter((r) => !r.via).length} stops. Build it from 📐 Plans.`);
       this.draft = null; this.clearPreview(); this.hint();
       return;
     }
     if (Game.money < c.total) { UI.toast(`Not enough money: this needs ${money(c.total)}.`); return; }
     if (d.edit) {
       const line = d.edit;
-      const stops = d.refs.map((r) => r.id ? r : Net.addStop(r));
+      const stops = d.refs.filter((r) => !r.via).map((r) => r.id ? r : Net.addStop(r));
       if (line.mode === 'tram') for (const s of stops) s.platform = true;
       for (const e of d.plan.track) Net.track.add(e.id);
       Net.addWire(d.plan.wire);
       line.stops = stops.map((s) => s.id);
-      Line.route(line);
-      for (const v of line.vehicles) { Game.dropRiders(v, 'rerouted'); v.state = 'parked'; v.s = 0; v.next = 0; v.span = undefined; v.sig = 0; Render.removeVehicle(v); }
-      line.lastDep = [-1e9, -1e9];
+      line.via = Net.viaOf(d.refs);
+      this.rerouted(line);
       Game.spend(c.build, 'built');
       Net.changed();
       UI.toast(`Line ${esc(line.name)} now runs ${esc(stops[0].name)} – ${esc(stops[stops.length - 1].name)}.`);
@@ -796,14 +890,15 @@ const App = {
     let h = null;
     const d = this.draft;
     $('#finish-line').hidden = !d && !this.tdraft;
-    $('#finish-line').textContent = this.tdraft ? (this.planMode ? 'Plan track ⏎' : 'Lay track ⏎') : d && d.planned ? 'Plan line ⏎' : 'Finish line ⏎';
-    if (this.tool === 'track') h = this.trackHint();
+    $('#finish-line').textContent = this.tdraft ? (this.planMode ? `Plan ${this.tdraft.kind} ⏎` : this.tdraft.kind === 'wire' ? 'String wire ⏎' : 'Lay track ⏎') : d && d.edit ? 'Save line ⏎' : d && d.planned ? 'Plan line ⏎' : 'Finish line ⏎';
+    if (this.tool === 'track' || this.tool === 'wire') h = this.trackHint();
     else if (this.tool === 'line') {
       const T = VEHICLES[this.model];
       if (!d) h = `${MODES[T.mode].icon} <b>${T.name}</b>: click a street or an existing stop to start the line. Stops go in the order you click them.`;
       else {
         const c = this.draftCost(), p = d.plan;
-        h = `${MODES[d.mode].icon} ${d.edit ? `Changing line ${esc(d.edit.name)}` : `New ${MODES[d.mode].name.toLowerCase()} line`} · ${d.refs.length} stop${d.refs.length > 1 ? 's' : ''}`;
+        const ns = d.refs.filter((r) => !r.via).length, nv = d.refs.length - ns;
+        h = `${MODES[d.mode].icon} ${d.edit ? `Changing line ${esc(d.edit.name)}` : `New ${MODES[d.mode].name.toLowerCase()} line`} · ${ns} stop${ns > 1 ? 's' : ''}${nv ? ` · ${nv} via point${nv > 1 ? 's' : ''}` : ''}`;
         if (p && !p.ok) h += ` · <span class="bad">${p.msg}</span>`;
         else if (p) {
           h += ` · ${(p.dirs[0].len / 1000).toFixed(1)} km each way`;
@@ -813,11 +908,15 @@ const App = {
           if (p.trackLen) parts.push(`<span class="warn">${(p.trackLen / 1000).toFixed(2)} km of new track</span>`);
           if (p.wireLen) parts.push(`<span class="warn">${(p.wireLen / 1000).toFixed(2)} km of overhead wire and supports (${money(p.wireLen * WIRE_COST + p.poleCost)})</span>`);
           if (c.n) parts.push(`${c.n} vehicles`);
-          h += d.planned ? ` · ${parts.join(', ')} · <b class="plan">📐 plan: free</b> (${money(c.total)} to build now)` : ` · ${parts.join(', ')} · <b class="${Game.money >= c.total ? 'good' : 'bad'}">${money(c.total)}</b>`;
+          const what = parts.length ? ` · ${parts.join(', ')}` : '';
+          h += d.planned ? `${what} · <b class="plan">📐 plan: free</b> (${money(c.total)} to build now)` : `${what} · <b class="${Game.money >= c.total ? 'good' : 'bad'}">${money(c.total)}</b>`;
         }
-        h += '<br><span class="dim">Click to add stops · right-click or Backspace removes the last · Enter finishes · Esc cancels</span>';
+        h += d.edit
+          ? '<br><span class="dim">Click a street or stop to add it where it fits · click a stop of the line to take it off · <b>Shift+click</b> a street to route the line along it · Enter saves · Esc cancels</span>'
+          : '<br><span class="dim">Click to add stops · click one again to take it off · <b>Shift+click</b> a street to route the line along it · right-click or Backspace removes the last · Enter finishes · Esc cancels</span>';
       }
-    } else if (this.tool === 'stop') h = `Click a street to build a stop (${money(STOP_COST)}). Lines through it are drawn with the Line tool; or just click streets with the Line tool and stops come with it.`;
+    } else if (this.tool === 'stop' && this.moving) h = `Moving <b>${esc(this.moving.name)}</b>: click a street to put it there (${money(MOVE_COST)}); its lines are rerouted. Esc leaves it where it is.`;
+    else if (this.tool === 'stop') h = `Click a street to build a stop (${money(STOP_COST)}). Lines through it are drawn with the Line tool; or just click streets with the Line tool and stops come with it.`;
     else if (this.tool === 'lane') h = `Click a street to paint a priority lane both ways (${money(LANE_COST)}/m): buses, trolleybuses and trams skip the rush-hour jams there. Click again to remove.`;
     else if (this.tool === 'remove') h = 'Click a stop (no line may use it), a line, or a street\'s track, overhead wire or priority lane to remove it.';
     else if (this.tool === 'poles') h = this.pe ? `⊥ Editing supports · click the wire to add one · drag to move · + / − height · Del removes · [ ] next · <b>Enter</b> Done (${money(Math.max(0, this.poleChangeCost()))}) · <b>Esc</b> Cancel`
@@ -902,10 +1001,10 @@ const App = {
       this.closePanels();
       this.setTool('line');
       this.model = l.model; this.markPicker();
-      this.draft = { model: l.model, mode: l.mode, refs: l.stops.map((id) => Net.stops.get(id)), plan: null, edit: l };
+      this.draft = { model: l.model, mode: l.mode, refs: Net.lineRefs(l), plan: null, edit: l };
       $('#line-types').hidden = true;
       this.replan();
-      UI.toast('Changing the stops: Backspace takes stops off the end, clicks add new ones. Enter saves the line.');
+      UI.toast('Changing the line: click streets or stops to add them where they fit, click a stop of the line to take it off, <b>Shift+click</b> a street to route the line along it. Enter saves.');
     };
     $('#lp-remove').onclick = () => {
       const l = this.panelLine, back = l.vehicles.length * VEHICLES[l.model].cost * SELL_BACK;
@@ -938,6 +1037,12 @@ const App = {
   },
   bindStopPanel() {
     $('#sp-close').onclick = () => this.closePanels();
+    $('#sp-move').onclick = () => {
+      const st = this.panelStop;
+      this.setTool('stop'); this.moving = st;
+      UI.toast(`Click a street to move <b>${esc(st.name)}</b> there.`);
+      this.hint();
+    };
     $('#sp-name').onchange = () => { const st = this.panelStop, v = $('#sp-name').value.trim(); if (st && v) { st.name = v; const lb = this.stopLabels.get(st); if (lb) lb.set(''); } };
     $('#sp-remove').onclick = () => {
       const st = this.panelStop;

@@ -47,8 +47,8 @@ const City = {
       for (const n of this.nodes) n.y = Terrain.height(n.x, n.z);
       for (const e of this.edges) this.edgeHeights(e);
     }
-    // measured ground at 2.5 m still slopes over the edge of a street down in a cutting: dig the street's width out
-    if (Terrain.measured) this.cuttings();
+    // every street graded smooth, and the ground shaped to it
+    this.grade();
     // traffic lights where a main road meets other streets
     for (const n of this.nodes) n.signal = n.adj.length >= 3 && n.adj.some((j) => j.e.cls <= 4) && !n.adj.every((j) => j.e.cls === TRAMWAY);
     this.indexEdges();
@@ -232,30 +232,233 @@ const City = {
       return { items, P, A, B, ped: items.every((it) => it.e.cls === PED), g: items.every((it) => it.e.cls === PED) ? 0.08 : 0.05, skip: new Set(items.map((it) => it.e.id)) };
     });
   },
+  // ---------- grading: smooth streets, cut into the ground ----------
+  // The ground model is lumpy (laser points, or a 10 m grid), and a street laid on it rises and falls with every
+  // lump. Real streets are graded: an even climb, level across, the ground cut away or built up beside them. So
+  // each road (a run of streets straight on through junctions) gets a smooth height profile of its own, the most
+  // important first: a side street meets a main road at the main road's height, not the other way round. Then
+  // the ground under each street is made its height, and sloped off beside it to meet the ground around.
+  IMPORTANCE: [0, 1, 2, 2, 3, 3, 4, 5, 7, 4, 6, 5],             // by class: lower first
+  SMOOTH: [60, 50, 40, 40, 32, 28, 22, 16, 14, 28, 14, 30],      // metres: a bump about this long is smoothed out
+  grade() {
+    const T = Terrain, imp = (e) => this.IMPORTANCE[e.cls], H = 2;
+    const fixedY = new Map(), done = new Set();
+    // ---- 1. roads: from each most important street not yet in one, straight on both ways through junctions
+    // along streets about as important
+    const away = (e, fwd, d = 10) => {              // the way along e leaving its start (fwd) or end node
+      const q = e.poly.at(fwd ? Math.min(d, e.len) : Math.max(0, e.len - d)), n = fwd ? e.a : e.b;
+      const l = Math.hypot(q.x - n.x, q.z - n.z) || 1;
+      return [(q.x - n.x) / l, (q.z - n.z) / l];
+    };
+    const extend = (items, atEnd) => {
+      for (let guard = 0; guard < 2000; guard++) {
+        const it = atEnd ? items[items.length - 1] : items[0];
+        // leaving node n, heading u
+        const n = atEnd ? (it.fwd ? it.e.b : it.e.a) : (it.fwd ? it.e.a : it.e.b);
+        const back = atEnd ? away(it.e, !it.fwd) : away(it.e, it.fwd), u = [-back[0], -back[1]];
+        let best = null, bc = 0.72;
+        for (const j of n.adj) {
+          if (done.has(j.e.id) || Math.abs(imp(j.e) - imp(items[0].e)) > 1) continue;
+          const v = away(j.e, j.fwd), c = u[0] * v[0] + u[1] * v[1] + (imp(j.e) === imp(items[0].e) ? 0.05 : 0);
+          if (c > bc) { bc = c; best = j; }
+        }
+        if (!best) return;
+        done.add(best.e.id);
+        if (atEnd) items.push({ e: best.e, fwd: best.fwd }); else items.unshift({ e: best.e, fwd: !best.fwd });
+      }
+    };
+    const roads = [];
+    for (const e of [...this.edges].sort((a, b) => imp(a) - imp(b) || b.len - a.len)) {
+      if (done.has(e.id)) continue;
+      done.add(e.id);
+      const items = [{ e, fwd: true }];
+      extend(items, true); extend(items, false);
+      roads.push(items);
+    }
+    // ---- 2. each road's profile: the ground every ~2 m (the middle of three readings across, so a kerb or a
+    // ditch doesn't count), smoothed; held at junctions already settled by a more important road. Bridges and
+    // tunnels don't count the ground (the deck is shaped later; their ends are on the profile)
+    const solve = (w, g, lam) => {
+      const n = w.length, d0 = new Float64Array(n), d1 = new Float64Array(n), d2 = new Float64Array(n), b = new Float64Array(n);
+      for (let i = 0; i < n; i++) { d0[i] = w[i] + 1e-6; b[i] = (w[i] + 1e-6) * g[i]; }
+      const c = [1, -2, 1];
+      for (let k = 1; k < n - 1; k++) for (let a = 0; a < 3; a++) for (let q = a; q < 3; q++) {
+        const i = k - 1 + a, v = lam * c[a] * c[q];
+        if (q === a) d0[i] += v; else if (q - a === 1) d1[i] += v; else d2[i] += v;
+      }
+      // the banded system, by LDLᵀ
+      const D = new Float64Array(n), l1 = new Float64Array(n), l2 = new Float64Array(n), y = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        if (i >= 2) l2[i] = d2[i - 2] / D[i - 2];
+        if (i >= 1) l1[i] = (d1[i - 1] - (i >= 2 ? l2[i] * D[i - 2] * l1[i - 1] : 0)) / D[i - 1];
+        D[i] = d0[i] - (i >= 1 ? l1[i] * l1[i] * D[i - 1] : 0) - (i >= 2 ? l2[i] * l2[i] * D[i - 2] : 0);
+        y[i] = b[i] - (i >= 1 ? l1[i] * y[i - 1] : 0) - (i >= 2 ? l2[i] * y[i - 2] : 0);
+      }
+      for (let i = 0; i < n; i++) y[i] /= D[i];
+      for (let i = n - 1; i >= 0; i--) y[i] -= (i + 1 < n ? l1[i + 1] * y[i + 1] : 0) + (i + 2 < n ? l2[i + 2] * y[i + 2] : 0);
+      return y;
+    };
+    for (const items of roads) {
+      const w = [], g = [], at = [], also = new Map();   // at: [item, k, m] of each sample; also: the joints, as the next street's k = 0
+      items.forEach((it, ii) => {
+        const e = it.e, m = Math.max(1, Math.ceil(e.len / H)), across = e.width * 0.3, air = e.bridge || e.tunnel;
+        if (ii) also.set(w.length - 1, [it, 0, m]);
+        for (let k = ii ? 1 : 0; k <= m; k++) {
+          const s = (it.fwd ? k : m - k) * e.len / m, q = e.poly.at(s);
+          let y = T.height(q.x, q.z);
+          if (!air) {
+            const y1 = T.height(q.x - q.dz * across, q.z + q.dx * across), y2 = T.height(q.x + q.dz * across, q.z - q.dx * across);
+            y = Math.max(Math.min(y, y1), Math.min(Math.max(y, y1), y2));
+          }
+          w.push(air ? 0 : 1); g.push(y); at.push([it, k, m]);
+        }
+      });
+      // the ground just off a bridge's end sags where the laser sees past the abutment: count it less
+      for (let i = 0; i < w.length; i++) if (w[i] === 0) for (let k = Math.max(0, i - 4); k <= Math.min(w.length - 1, i + 4); k++) if (w[k]) w[k] = 0.05;
+      // settled junctions hold
+      const nodeAt = (i) => {
+        const [it, k, m] = at[i];
+        return k === 0 ? (it.fwd ? it.e.a : it.e.b) : k === m ? (it.fwd ? it.e.b : it.e.a) : null;
+      };
+      for (let i = 0; i < w.length; i++) { const n = nodeAt(i); if (n && fixedY.has(n.id)) { w[i] = 1e6; g[i] = fixedY.get(n.id); } }
+      const L = this.SMOOTH[items[0].e.cls], Y = solve(w, g, Math.pow(L / (2 * Math.PI * H), 4));
+      // each street's profile, from its a end to its b end
+      for (let i = 0; i < Y.length; i++) for (const [it, k, m] of also.has(i) ? [at[i], also.get(i)] : [at[i]]) {
+        const e = it.e;
+        if (!e.prof) e.prof = new Float32Array(m + 1);
+        e.prof[it.fwd ? k : m - k] = Y[i];
+        const n = nodeAt(i);
+        if (n && !fixedY.has(n.id)) fixedY.set(n.id, Y[i]);
+      }
+    }
+    for (const n of this.nodes) if (fixedY.has(n.id)) n.y = fixedY.get(n.id);
+    const profAt = (e, s) => {
+      const m = e.prof.length - 1, f = clamp(s / (e.len || 1), 0, 1) * m, k = Math.min(m - 1, Math.floor(f));
+      return m ? lerp(e.prof[k], e.prof[k + 1], f - k) : e.prof[0];
+    };
+    // ---- 3. the ground: under a street (and its pavements) its height, level across; beside it eased back into
+    // the ground around (never beyond either: no pits, no ridges). Streets in order of importance: a street's own
+    // strip is never changed again by a less important one. Not past the end of a street onto a bridge or into a
+    // tunnel
+    const F = T.F, fc = T.cell / F, cw = T.nx - 1, claim = new FineStore(T.fnx, T.fnz, F);
+    const groundAt = (fi, fj) => { const h = T.fine.getXY(fi, fj); return h !== undefined ? h : T.coarse(fi * fc, fj * fc); };
+    // scratch: for the street at hand, each ground point's distance² from it and the way along it to there, in a
+    // grid over the street's box (reused; only what was touched is cleared)
+    let SW = 0, SH = 0, SD = new Float32Array(0), SS = new Float32Array(0), touched = new Int32Array(1 << 16), nt = 0;
+    const refineAround = (fi, fj) => {
+      const is = fi % F === 0 ? [fi / F - 1, fi / F] : [Math.floor(fi / F)], js = fj % F === 0 ? [fj / F - 1, fj / F] : [Math.floor(fj / F)], ks = [];
+      for (const j of js) for (const i of is) if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1 && !T.R[j * cw + i]) ks.push(j * cw + i);
+      if (ks.length) T.refine(ks);
+    };
+    // the streets beside a bridge don't raise the ground under its deck above the deck's underside: ceil holds
+    // that height for the ground points under each deck (the ground that's there already stays: small bridges over
+    // a brook are often hardly above it)
+    const ceil = new FineStore(T.fnx, T.fnz, F);
+    for (const e of this.edges) {
+      if (!e.bridge || e.tunnel) continue;
+      const half = e.width / 2 + (e.cls >= 2 && e.cls <= 7 ? 2.2 : 1) + 0.5, ya = e.a.y, yb = e.b.y;
+      let s0 = 0;
+      for (let i = 0; i < e.pts.length - 1; i++) {
+        const a = e.pts[i], b = e.pts[i + 1], l = Math.hypot(b.x - a.x, b.z - a.z);
+        if (l < 1e-6) continue;
+        const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - half) / fc)), i1 = Math.min(T.fnx - 1, Math.ceil((Math.max(a.x, b.x) + half) / fc));
+        const j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - half) / fc)), j1 = Math.min(T.fnz - 1, Math.ceil((Math.max(a.z, b.z) + half) / fc));
+        for (let fj = j0; fj <= j1; fj++) for (let fi = i0; fi <= i1; fi++) {
+          const x = fi * fc, z = fj * fc, t = ((x - a.x) * (b.x - a.x) + (z - a.z) * (b.z - a.z)) / (l * l);
+          const s = s0 + t * l;
+          if (t < 0 || t > 1 || s < 1.5 || s > e.len - 1.5) continue;       // (not out past its ends)
+          if (Math.hypot(a.x + (b.x - a.x) * t - x, a.z + (b.z - a.z) * t - z) > half) continue;
+          const id = fj * T.fnx + fi, y = lerp(ya, yb, s / (e.len || 1)) - 1.1, o = ceil.get(id);
+          if (o === undefined || y < o) ceil.set(id, y);
+        }
+        s0 += l;
+      }
+    }
+    // (level a little way past the street's edge too: the ground's 2.5 m triangles can't rise up through it)
+    const VERGE = 1.5;
+    let moved = 0;
+    const order = this.edges.filter((e) => !e.bridge && !e.tunnel && e.prof).sort((a, b) => imp(a) - imp(b) || b.len - a.len);
+    for (const e of order) {
+      const hw = e.width / 2 + (e.cls >= 2 && e.cls <= 7 ? 2.2 : 1), side = e.cls <= 3 ? 10 : e.cls <= 6 ? 7 : 4, R = hw + VERGE + side;
+      const capA = !e.a.adj.some((j) => j.e.bridge || j.e.tunnel), capB = !e.b.adj.some((j) => j.e.bridge || j.e.tunnel);
+      let bx0 = Infinity, bz0 = Infinity, bx1 = -Infinity, bz1 = -Infinity;
+      for (const p of e.pts) { bx0 = Math.min(bx0, p.x); bx1 = Math.max(bx1, p.x); bz0 = Math.min(bz0, p.z); bz1 = Math.max(bz1, p.z); }
+      const gi0 = Math.max(0, Math.floor((bx0 - R) / fc)), gj0 = Math.max(0, Math.floor((bz0 - R) / fc));
+      SW = Math.min(T.fnx - 1, Math.ceil((bx1 + R) / fc)) - gi0 + 1; SH = Math.min(T.fnz - 1, Math.ceil((bz1 + R) / fc)) - gj0 + 1;
+      if (SD.length < SW * SH) { SD = new Float32Array(SW * SH * 2).fill(Infinity); SS = new Float32Array(SW * SH * 2); }
+      nt = 0;
+      let s0 = 0;
+      for (let i = 0; i < e.pts.length - 1; i++) {
+        const a = e.pts[i], b = e.pts[i + 1], l = Math.hypot(b.x - a.x, b.z - a.z);
+        if (l < 1e-6) continue;
+        // (a long segment a piece at a time, so as not to scan the whole box round it)
+        for (let p = 0, np = Math.ceil(l / 10); p < np; p++) {
+        const pa = { x: lerp(a.x, b.x, p / np), z: lerp(a.z, b.z, p / np) }, pb = { x: lerp(a.x, b.x, (p + 1) / np), z: lerp(a.z, b.z, (p + 1) / np) };
+        const j0 = Math.max(0, Math.floor((Math.min(pa.z, pb.z) - R) / fc)), j1 = Math.min(T.fnz - 1, Math.ceil((Math.max(pa.z, pb.z) + R) / fc));
+        const ux = (b.x - a.x) / l, uz = (b.z - a.z) / l, pl = l / np;
+        for (let fj = j0; fj <= j1; fj++) {
+          // the row's stretch inside the band round this piece: within R of its line, and of its length
+          const z = fj * fc;
+          let x0 = Math.min(pa.x, pb.x) - R, x1 = Math.max(pa.x, pb.x) + R;
+          if (Math.abs(uz) > 1e-3) { const c = pa.x + (z - pa.z) * ux / uz, h = R / Math.abs(uz); x0 = Math.max(x0, c - h); x1 = Math.min(x1, c + h); }
+          if (Math.abs(ux) > 1e-3) { const u0 = pa.x - ((z - pa.z) * uz) / ux, e0 = u0 - R / ux, e1 = u0 + (pl + R) / ux; x0 = Math.max(x0, Math.min(e0, e1)); x1 = Math.min(x1, Math.max(e0, e1)); }
+          const i0 = Math.max(0, Math.floor(x0 / fc)), i1 = Math.min(T.fnx - 1, Math.ceil(x1 / fc));
+          for (let fi = i0; fi <= i1; fi++) {
+          const x = fi * fc, tr = ((x - a.x) * (b.x - a.x) + (z - a.z) * (b.z - a.z)) / (l * l);
+          if ((tr < 0 && i === 0 && !capA) || (tr > 1 && i === e.pts.length - 2 && !capB)) continue;
+          const t = tr < 0 ? 0 : tr > 1 ? 1 : tr, ex = a.x + (b.x - a.x) * t - x, ez = a.z + (b.z - a.z) * t - z, d2 = ex * ex + ez * ez;
+          if (d2 > R * R) continue;
+          const k = (fj - gj0) * SW + (fi - gi0);
+          if (SD[k] === Infinity) { if (nt === touched.length) { const g = new Int32Array(nt * 2); g.set(touched); touched = g; } touched[nt++] = k; }
+          if (d2 < SD[k]) { SD[k] = d2; SS[k] = s0 + t * l; }
+          }
+        }
+        }
+        s0 += l;
+      }
+      const sc = e.len / (s0 || 1), mine = imp(e) + 1;
+      for (let q = 0; q < nt; q++) {
+        const k = touched[q], d = Math.sqrt(SD[k]), s = SS[k];
+        SD[k] = Infinity;
+        const fi = gi0 + k % SW, fj = gj0 + ((k / SW) | 0);
+        if (claim.getXY(fi, fj) !== undefined) continue;    // a street's strip settled already
+        const y = profAt(e, s * sc), cur = groundAt(fi, fj);
+        let to = cur;
+        if (d <= hw + VERGE) { to = y; claim.setXY(fi, fj, mine); }
+        else { const t = (d - hw - VERGE) / side; to = y + (cur - y) * t * t * (3 - 2 * t); }
+        const c = ceil.getXY(fi, fj);
+        if (c !== undefined && to > c && d > hw + VERGE) to = Math.max(c, Math.min(to, cur));   // (a street's own strip goes where it goes)
+        if (Math.abs(to - cur) < 0.06) continue;           // (laser crumbs of a few cm: leave them)
+        refineAround(fi, fj);
+        T.fine.setXY(fi, fj, to); moved++;
+      }
+    }
+    T.fixBorders();
+    this.graded = true;
+    // ---- 4. the streets on their profiles: a point every ~4 m (the ground under them is the profile now)
+    for (const e of this.edges) {
+      if (!e.bridge && !e.tunnel) {
+        const out = [];
+        for (let i = 0; i < e.pts.length - 1; i++) {
+          const a = e.pts[i], b = e.pts[i + 1], m = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 4));
+          for (let k = 0; k < m; k++) out.push({ x: lerp(a.x, b.x, k / m), z: lerp(a.z, b.z, k / m) });
+        }
+        out.push({ x: e.pts[e.pts.length - 1].x, z: e.pts[e.pts.length - 1].z });
+        e.pts = out;
+      }
+      this.edgeHeights(e);
+    }
+    return moved;
+  },
+  // a street's height s metres along it: on its graded profile (level across), else its own points
+  profY(e, s) {
+    if (!e.prof) return e.poly.at(s).y;
+    const m = e.prof.length - 1, f = clamp(s / (e.len || 1), 0, 1) * m, k = Math.min(m - 1, Math.floor(f));
+    return m ? lerp(e.prof[k], e.prof[k + 1], f - k) : e.prof[0];
+  },
   // where a bridge has to climb higher than its ends allow, build earth ramps along the streets leading up to it,
   // the way real overpasses sit on embankments: the ground itself is raised, so the street, the map and the houses
   // beside it follow. Returns whether anything was raised.
-  cuttings() {
-    const T = Terrain, fc = T.cell / T.F;
-    let n = 0;
-    for (const e of this.edges) {
-      if (e.bridge || e.tunnel || e.cls === TRAMWAY) continue;
-      const half = e.width / 2 + (e.cls >= 2 && e.cls <= 7 ? 2.2 : 1), steps = Math.max(1, Math.ceil(e.len / 2));
-      for (let k = 0; k <= steps; k++) {
-        const q = e.poly.at(e.len * k / steps), ci = Math.floor(q.x / T.cell), cj = Math.floor(q.z / T.cell);
-        if (!T.isR(ci, cj) && !T.isR(ci - 1, cj) && !T.isR(ci + 1, cj) && !T.isR(ci, cj - 1) && !T.isR(ci, cj + 1)) continue;
-        const y = Terrain.height(q.x, q.z);
-        const i0 = Math.floor((q.x - half) / fc), i1 = Math.ceil((q.x + half) / fc), j0 = Math.floor((q.z - half) / fc), j1 = Math.ceil((q.z + half) / fc);
-        for (let fj = Math.max(0, j0); fj <= Math.min(T.fnz - 1, j1); fj++) for (let fi = Math.max(0, i0); fi <= Math.min(T.fnx - 1, i1); fi++) {
-          const dx = fi * fc - q.x, dz = fj * fc - q.z;
-          if (Math.abs(dx * q.dx + dz * q.dz) > 1.3 || Math.abs(-dx * q.dz + dz * q.dx) > half) continue;
-          const id = fj * T.fnx + fi, h = T.fine.get(id);
-          if (h !== undefined && h > y + 0.3 && h < y + 8 && !T.fixed?.has?.(id)) { T.fine.set(id, y + 0.1); n++; }
-        }
-      }
-    }
-    return n;                         // (only inner points were moved: the borders stay as they are)
-  },
   embankments() {
     const T = Terrain, c = T.cell, G = 0.045;           // ramps a little gentler than the deck
     let raised = false;
@@ -320,8 +523,9 @@ const City = {
   shapeBridges() {
     const chains = this.bridgeChains();
     // measured ground: an abutment is the top of the embankment the street comes off; where the bridge's end point
-    // sits a little out over the drop, take the ground a few metres back along the street
-    if (Terrain.measured) for (const ch of chains) for (const N of [ch.A, ch.B]) {
+    // sits a little out over the drop, take the ground a few metres back along the street (graded streets already
+    // come up to it smoothly)
+    if (Terrain.measured && !this.graded) for (const ch of chains) for (const N of [ch.A, ch.B]) {
       let y = N.y;
       for (const j of N.adj) {
         if (j.e.bridge || j.e.tunnel) continue;
@@ -600,6 +804,8 @@ const City = {
   // may a vehicle of this mode drive along e (forward = from e.a to e.b)?
   canUse(mode, e, forward) {
     if (mode === 'tram') return e.cls !== 0 && e.grade <= TRAM_MAX_GRADE;
+    // stringing overhead wire (the 🚎 Wire tool): along any street a trolleybus or tram might take, either way
+    if (mode === 'wire') return e.cls !== 0 && e.cls !== PED && !e.tunnel;
     if (e.cls === PED || e.cls === TRAMWAY) return false;
     return !(e.oneway && !forward);
   },
@@ -607,7 +813,7 @@ const City = {
     let t = e.len / ROADS[e.cls][2];
     if (mode !== 'tram' && e.cls === 7) t *= 2;          // living streets: only if there's no other way
     if (mode === 'tram' && !has.track(e)) t *= 3;        // keep to the track that's there, as real tramways do
-    if (mode === 'trolley' && !has.wire(e)) t *= 1.35;   // prefer existing wires
+    if ((mode === 'trolley' || mode === 'wire') && !has.wire(e)) t *= 1.35;   // prefer existing wires
     return t;
   },
 
@@ -735,24 +941,34 @@ const City = {
   // pedestrian zones), raised pavements with kerbs either side, cut back at junctions, round patches so junctions
   // close up, dashed centre lines on two-way main roads, and bridges with a deck, parapets and piers.
   buildRoads() {
-    const ASPHALT = [0x65686d, 0x66696e, 0x686b70, 0x696c71, 0x6b6e73, 0x6d7075, 0x707377, 0x86857f, 0xb9ad9a, 0x6e6a6c, 0x737578];
+    // one shade per rank (below), so that pieces of one rank overlapping at a junction can't flicker between two
+    const ASPHALT = [0x676a6f, 0x676a6f, 0x676a6f, 0x676a6f, 0x6d7075, 0x6d7075, 0x6d7075, 0x86857f, 0xb9ad9a, 0x717376, 0x717376];
     const PAVE = 0xb5afa5, KERB = 0x9d988f, PAVING = 0xb9ad9a, SHOULDER = 0x8f8c86, CONCRETE = 0x9a958c;
-    // everything with vertex colours, by rank: side streets, streets and main roads each in their own mesh, so
-    // where they overlap at a junction the bigger road is always drawn on top and runs straight through
+    // everything with vertex colours, by rank: pedestrian zones, living streets, service roads and busways, streets
+    // and main roads each in their own mesh, so where they overlap at a junction the bigger road is always drawn on
+    // top and runs straight through; under them all the verges, so that a verge never covers another street
     // (and by tile, so the distant ones can be left out: see Lod)
-    const tiles = new Map();
-    let RANKS, M, B;
+    const tiles = new Map(), layer = () => ({ P: [], C: [], I: [], G: [] });
+    let RANKS, M, B, SH;
     const useTile = (x, z) => {
       const k = Lod.tileOf(x, z);
       let t = tiles.get(k);
-      if (!t) tiles.set(k, t = { R: [{ P: [], C: [], I: [] }, { P: [], C: [], I: [] }, { P: [], C: [], I: [] }], M: { P: [], I: [] } });
-      RANKS = t.R; M = t.M; B = RANKS[0];            // M: lane markings
+      if (!t) tiles.set(k, t = { R: [layer(), layer(), layer(), layer(), layer()], S: layer(), M: { P: [], I: [] } });
+      RANKS = t.R; M = t.M; SH = t.S; B = RANKS[0];            // M: lane markings, SH: verges
     };
     useTile(0, 0);
-    const rank = (cls) => (cls <= 3 ? 2 : cls <= 6 ? 1 : 0);
+    const rank = (cls) => (cls <= 3 ? 4 : cls <= 6 ? 3 : cls === 9 || cls === 10 ? 2 : cls === 7 ? 1 : 0);
     const piers = [];
     const col = new THREE.Color();
-    const push = (x, y, z) => { B.P.push(x, y, z); B.C.push(col.r, col.g, col.b); };
+    // g: the vertex lies on the ground, and takes the ground's normal (the same for every piece over that spot)
+    const push = (x, y, z, g = 0) => { B.P.push(x, y, z); B.C.push(col.r, col.g, col.b); B.G.push(g); };
+    // Streets on the ground are laid on it point by point rather than level across: a slope across the street can't
+    // cut into its edge, and where pieces overlap (at junctions) they lie in one surface and look like one. A deck is
+    // level across, but never below the ground (near its ends, where it comes down to the ground)
+    const gy = (x, z) => Terrain.height(x, z);
+    // (on the ground a street lies on its own profile, but where the ground is higher (the strip of a more important
+    // street it runs into or alongside, as the two halves of a dual carriageway) on that, so the two join)
+    const yAt = (p, x, z) => (p.g || p.b ? Math.max(p.y, gy(x, z)) : p.y);
     // the sideways (right-hand) direction at point i; ends.a / ends.b replace it at the first / last point (mitred
     // joins where two streets meet end to end, already scaled for the corner)
     const norm = (pts, i, ends) => {
@@ -762,22 +978,34 @@ const City = {
       let dx = b.x - a.x, dz = b.z - a.z; const L = Math.hypot(dx, dz) || 1;
       return [-dz / L, dx / L];
     };
-    // a horizontal strip from offset o1 to o2 (right of the line), at height lift above the points; down: facing down
+    // a horizontal strip from offset o1 to o2 (right of the line), at height lift above the points; down: facing down.
+    // Points on the ground (p.g): lift above the ground under each vertex, in columns at most 4 m apart.
     const flatStrip = (pts, o1, o2, lift, hex, down = false, ends = null) => {
       col.setHex(hex);
-      const base = B.P.length / 3;
-      pts.forEach((p, i) => { const [rx, rz] = norm(pts, i, ends); push(p.x + rx * o1, p.y + lift, p.z + rz * o1); push(p.x + rx * o2, p.y + lift, p.z + rz * o2); });
-      for (let i = 0; i < pts.length - 1; i++) {
-        const k = base + 2 * i;
-        if (down) B.I.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); else B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+      const g = !!(pts[0] && pts[0].g), dr = g || (!down && !!(pts[0] && pts[0].b));
+      const nc = dr ? Math.max(1, Math.ceil((o2 - o1) / 4)) : 1, w = nc + 1, base = B.P.length / 3;
+      pts.forEach((p, i) => {
+        const [rx, rz] = norm(pts, i, ends);
+        for (let k = 0; k <= nc; k++) {
+          const o = o1 + (o2 - o1) * k / nc, x = p.x + rx * o, z = p.z + rz * o;
+          push(x, (down ? p.y : yAt(p, x, z)) + lift, z, g ? 1 : 0);
+        }
+      });
+      for (let i = 0; i < pts.length - 1; i++) for (let k = 0; k < nc; k++) {
+        const a = base + i * w + k, b = a + 1, c = a + w, d = c + 1;
+        if (down) B.I.push(a, c, b, b, c, d); else B.I.push(a, b, c, b, d, c);
       }
     };
-    // a vertical face at offset o, from height y1 to y2 above the points, seen from both sides
+    // a vertical face at offset o, from height y1 to y2 above the points (on the ground: above the ground there), seen
+    // from both sides
     const wall = (pts, o, y1, y2, hex, ends = null) => {
       col.setHex(hex);
-      const base = B.P.length / 3;
+      const base = B.P.length / 3, g = !!(pts[0] && pts[0].g);
       // (each face with vertices of its own: shared, the two faces' normals would cancel out and leave it unlit)
-      for (let f = 0; f < 2; f++) pts.forEach((p, i) => { const [rx, rz] = norm(pts, i, ends); push(p.x + rx * o, p.y + y2, p.z + rz * o); push(p.x + rx * o, p.y + y1, p.z + rz * o); });
+      for (let f = 0; f < 2; f++) pts.forEach((p, i) => {
+        const [rx, rz] = norm(pts, i, ends), x = p.x + rx * o, z = p.z + rz * o, y = p.y;
+        push(x, y + y2, z); push(x, y + y1, z);
+      });
       const back = base + 2 * pts.length;
       for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i, j = back + 2 * i; B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, j, j + 2, j + 1, j + 1, j + 2, j + 3); }
     };
@@ -796,12 +1024,46 @@ const City = {
         B.I.push(base + i, base + (up ? j : k), base + (up ? k : j));
       }
     };
-    // the street's points every 4 m, from distance s0 to s1 along it
+    // the same on the ground: the outline cut into the squares of a 3 m grid, each piece laid on the ground
+    const FILL = 3;
+    const clipSide = (poly, inside, cross) => {
+      const out = [];
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length], ia = inside(a), ib = inside(b);
+        if (ia) out.push(a);
+        if (ia !== ib) out.push(cross(a, b));
+      }
+      return out;
+    };
+    const atX = (X) => (a, b) => ({ x: X, z: a.z + (b.z - a.z) * (X - a.x) / (b.x - a.x) });
+    const atZ = (Z) => (a, b) => ({ x: a.x + (b.x - a.x) * (Z - a.z) / (b.z - a.z), z: Z });
+    const fill = (ring, hex, lift) => {
+      col.setHex(hex);
+      let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+      for (const p of ring) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+      for (let gx = Math.floor(x0 / FILL) * FILL; gx < x1; gx += FILL) {
+        const strip = clipSide(clipSide(ring, (p) => p.x >= gx, atX(gx)), (p) => p.x <= gx + FILL, atX(gx + FILL));
+        if (strip.length < 3) continue;
+        for (let gz = Math.floor(z0 / FILL) * FILL; gz < z1; gz += FILL) {
+          const piece = clipSide(clipSide(strip, (p) => p.z >= gz, atZ(gz)), (p) => p.z <= gz + FILL, atZ(gz + FILL));
+          if (piece.length < 3) continue;
+          let tris;
+          try { tris = THREE.ShapeUtils.triangulateShape(piece.map((p) => new THREE.Vector2(p.x, p.z)), []); } catch { tris = []; }
+          const base = B.P.length / 3;
+          for (const p of piece) push(p.x, gy(p.x, p.z) + lift, p.z, 1);
+          for (const [i, j, k] of tris) {
+            const a = piece[i], b = piece[j], c = piece[k], up = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z) > 0;
+            B.I.push(base + i, base + (up ? j : k), base + (up ? k : j));
+          }
+        }
+      }
+    };
+    // the street's points every 4 m, from distance s0 to s1 along it (g: on the ground, not up on a bridge)
     const dense = (e, s0 = 0, s1 = e.len) => {
       const out = [], step = 4, n = Math.max(1, Math.ceil((s1 - s0) / step));
       for (let k = 0; k <= n; k++) {
-        const q = e.poly.at(s0 + (s1 - s0) * k / n);
-        out.push({ x: q.x, z: q.z, y: e.bridge ? q.y : Terrain.height(q.x, q.z) });
+        const s = s0 + (s1 - s0) * k / n, q = e.poly.at(s);
+        out.push(e.bridge ? { x: q.x, z: q.z, y: q.y, b: true } : { x: q.x, z: q.z, y: this.profY(e, s), g: true });
       }
       return out;
     };
@@ -810,14 +1072,14 @@ const City = {
     // pavements: not along motorways and trunk roads, nor on one-way carriageways of main roads (slip roads,
     // roundabouts, dual carriageways: their footpaths are off beyond the verge)
     const hasPavement = (e) => e.cls >= 2 && e.cls <= 7 && !(e.oneway && e.cls <= 3);
-    // the stretches of one side of a street where a pavement fits: not on another street, not on tram track
+    // the stretches of one side of a street where a pavement fits: not on another street or a junction, not on tram track
     const paveRuns = (e, side, s0, s1) => {
       const w = e.width / 2, runs = [], n = Math.max(1, Math.ceil((s1 - s0) / 3));
       let start = null, last = null;
       for (let k = 0; k <= n; k++) {
         const s = s0 + (s1 - s0) * k / n, q = e.poly.at(s), x = q.x - q.dz * side * (w + 1.1), z = q.z + q.dx * side * (w + 1.1);
         const ne = this.nearestEdge(x, z, 14, (f) => f !== e && road(f) && f.cls !== PED);
-        const ok = !(ne && ne.d < ne.e.width / 2 + 0.9) && !this.tracksNear(x, z, q.dx, q.dz, 2.2).length;
+        const ok = !(ne && ne.d < ne.e.width / 2 + 0.9) && !inJunction(x, z) && !this.tracksNear(x, z, q.dx, q.dz, 2.2).length;
         if (ok) { if (start === null) start = s; last = s; }
         if ((!ok || k === n) && start !== null) { if (last - start >= 8) runs.push([start, last]); start = null; }
       }
@@ -829,7 +1091,39 @@ const City = {
     // filled with one junction surface; where two meet end to end, the two strips are mitred into each other.
     const key = (e, atA) => e.id * 2 + (atA ? 0 : 1);
     const trim = new Map(), miter = new Map(), junctions = [];
-    const ground = (e, x, z, s) => (e.bridge ? e.poly.at(s).y : Terrain.height(x, z));
+    const ground = (e, x, z, s) => (e.bridge ? e.poly.at(s).y : this.profY(e, s));
+    const inside = (r, x, z) => {
+      let c = false;
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+        const a = r[i], b = r[j];
+        if ((a.z > z) !== (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) c = !c;
+      }
+      return c;
+    };
+    // an outline that crosses itself can't be filled: then leave out the points where kerbs meet, or failing that
+    // take the hull of the corners
+    const crosses = (r) => {
+      const n = r.length, side = (a, b, c) => (c.z - a.z) * (b.x - a.x) - (b.z - a.z) * (c.x - a.x);
+      for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+        if (i === 0 && j === n - 1) continue;
+        const a = r[i], b = r[i + 1], c = r[j], d = r[(j + 1) % n];
+        const d1 = side(c, d, a), d2 = side(c, d, b), d3 = side(a, b, c), d4 = side(a, b, d);
+        if (d1 * d2 < 0 && d3 * d4 < 0) return true;
+      }
+      return false;
+    };
+    const hull = (pts) => {
+      const p = [...pts].sort((a, b) => a.x - b.x || a.z - b.z), cr = (o, a, b) => (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+      const lo = [], hi = [];
+      for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+      for (const q of p.reverse()) { while (hi.length >= 2 && cr(hi[hi.length - 2], hi[hi.length - 1], q) <= 0) hi.pop(); hi.push(q); }
+      return lo.slice(0, -1).concat(hi.slice(0, -1));
+    };
+    const untangle = (r) => {
+      if (r.length < 4 || !crosses(r)) return r;
+      const corners = r.filter((p) => !p.kerb);
+      return corners.length >= 3 && !crosses(corners) ? corners : hull(corners);
+    };
     for (const n of this.nodes) {
       const js = roadsAt(n);
       if (js.length < 2) continue;
@@ -880,16 +1174,58 @@ const City = {
         const sA = (dx * Bc.oz - Bc.ox * dz) / den, rB = (A.oz * dx - A.ox * dz) / den;
         if (sA > 0.3 && rB > 0.3 && sA < a.t && rB < b.t) {
           const x = A.x - A.ox * sA, z = A.z - A.oz * sA;
-          ring.push({ x, z, y: (a.e.bridge || b.e.bridge) ? ground(a.e, x, z, a.atA ? a.t - sA : a.e.len - a.t + sA) + 0.15 : Terrain.height(x, z) + 0.15 });
+          ring.push({ x, z, y: (a.e.bridge || b.e.bridge) ? ground(a.e, x, z, a.atA ? a.t - sA : a.e.len - a.t + sA) + 0.15 : Terrain.height(x, z) + 0.15, kerb: true });
         }
       }
       const top = arms.reduce((p, a) => (a.e.cls < p.cls ? a.e : p), arms[0].e);
-      const cy = ring.reduce((p, q) => p + q.y, 0) / ring.length;
-      junctions.push({ c: { x: n.x, z: n.z, y: arms.some((a) => a.e.bridge) ? cy : Terrain.height(n.x, n.z) + 0.15 }, ring, top });
+      const cy = ring.reduce((p, q) => p + q.y, 0) / ring.length, onGround = !arms.some((a) => a.e.bridge);
+      junctions.push({ c: { x: n.x, z: n.z, y: onGround ? n.y + 0.15 : cy }, ring: untangle(ring), top, g: onGround });
     }
+    // where the junction surfaces lie, for keeping pavements off them
+    const JG = 32, jgrid = new Map();
+    junctions.forEach((j, k) => {
+      let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+      for (const p of j.ring) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+      for (let i = Math.floor(x0 / JG); i <= Math.floor(x1 / JG); i++) for (let m = Math.floor(z0 / JG); m <= Math.floor(z1 / JG); m++) {
+        const key = i * 100000 + m;
+        let l = jgrid.get(key); if (!l) jgrid.set(key, l = []);
+        l.push(k);
+      }
+    });
+    const inJunction = (x, z) => {
+      const l = jgrid.get(Math.floor(x / JG) * 100000 + Math.floor(z / JG));
+      return !!l && l.some((k) => inside(junctions[k].ring, x, z));
+    };
     const endsOf = (e, s0, s1) => ({ a: s0 < 0.01 ? miter.get(key(e, true)) : null, b: s1 > e.len - 0.01 ? miter.get(key(e, false)) : null });
     // how far back from a junction the pavements stop
     const cut = (e, n) => (trim.get(key(e, n === e.a)) || 0) + (trim.has(key(e, n === e.a)) ? 0.4 : 0);
+    // street bridges side by side (the two carriageways of a dual road, a ramp beside the main deck): one structure,
+    // with no parapets between them. besideDeck(e, side): the gap to a deck on that side (-1: left, 1: right), or null
+    const decks = this.edges.filter((e) => e.bridge && !e.tunnel && road(e));
+    const deckHalf = (e) => e.width / 2 + (hasPavement(e) ? 2.2 : 1);
+    const near = (o, x, z) => {               // o's nearest centre-line point to (x, z): [distance, height]
+      let best = Infinity, by = 0;
+      for (let i = 1; i < o.pts.length; i++) {
+        const a = o.pts[i - 1], b = o.pts[i], ex = b.x - a.x, ez = b.z - a.z, t = clamp(((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
+        const d = Math.hypot(a.x + ex * t - x, a.z + ez * t - z);
+        if (d < best) { best = d; by = lerp(a.y, b.y, t); }
+      }
+      return [best, by];
+    };
+    const besideDeck = (e, side) => {
+      const h = deckHalf(e), gaps = [];
+      for (const f of [0.2, 0.5, 0.8]) {
+        const q = e.poly.at(e.len * f), rx = -q.dz * side, rz = q.dx * side, tx = q.x + rx * (h + 1.5), tz = q.z + rz * (h + 1.5);
+        for (const o of decks) {
+          if (o === e) continue;
+          const [d, y] = near(o, tx, tz);
+          if (d > deckHalf(o) + 1 || Math.abs(y - q.y) > 2.5) continue;
+          gaps.push(clamp(near(o, q.x, q.z)[0] - h - deckHalf(o), 0, 6));
+          break;
+        }
+      }
+      return gaps.length >= 2 ? gaps.sort((a, b) => a - b)[gaps.length >> 1] : null;
+    };
     // a bridge's structure under a deck of half-width `half`: slab sides and underside, parapets, piers
     const bridge = (pts, half, top, sides = [true, true], span = [-half, half]) => {
       flatStrip(pts, span[0], span[1], top - 1.3, CONCRETE, true);
@@ -912,10 +1248,14 @@ const City = {
       B = RANKS[rank(e.cls)];
       const L = lift(e.cls), w = e.width / 2, ped = e.cls === PED;
       const ta = trim.get(key(e, true)) || 0, tb = trim.get(key(e, false)) || 0;
-      const pts = dense(e, ta, e.len - tb), ends = endsOf(e, ta, e.len - tb);
+      // (a trimmed end reaches a little way into the junction surface: the two overlap rather than just meet)
+      const sa = ta ? Math.max(0, ta - 0.6) : 0, sb = tb ? Math.min(e.len, e.len - tb + 0.6) : e.len;
+      const pts = dense(e, sa, sb), ends = endsOf(e, sa, sb);
       flatStrip(pts, -w, w, L, ASPHALT[e.cls] ?? ASPHALT[6], false, ends);
-      if (ped) flatStrip(pts, -w - 0.3, -w, L - 0.02, PAVING, false, ends), flatStrip(pts, w, w + 0.3, L - 0.02, PAVING, false, ends);
-      else if (hasPavement(e)) {
+      if (ped) {
+        B = SH; flatStrip(pts, -w - 0.3, -w, L - 0.02, PAVING, false, ends); flatStrip(pts, w, w + 0.3, L - 0.02, PAVING, false, ends);
+        B = RANKS[rank(e.cls)];
+      } else if (hasPavement(e)) {
         // raised pavements, stopping short of the junctions at both ends
         const s0 = Math.min(cut(e, e.a), e.len / 2), s1 = Math.max(e.len - cut(e, e.b), e.len / 2);
         if (s1 - s0 > 1) {
@@ -928,41 +1268,33 @@ const City = {
           }
           B = RANKS[rank(e.cls)];
         }
-      } else flatStrip(pts, -w - 1, w + 1, L - 0.03, SHOULDER, false, ends);
+      } else { B = SH; flatStrip(pts, -w - 1, w + 1, L - 0.03, SHOULDER, false, ends); B = RANKS[rank(e.cls)]; }
       // dashed centre line on two-way main roads and streets
       if (e.cls <= 4 && !e.oneway && e.len > 12) {
         let acc = 0;
-        const ca = 2, cb = e.len - ta - tb - 2;     // not out into the junctions
+        const ca = ta - sa + 2, cb = e.len - tb - sa - 2;     // not out into the junctions
         for (let i = 0; i < pts.length - 1; i++) {
           const a = pts[i], b = pts[i + 1], d = Math.hypot(b.x - a.x, b.z - a.z);
           if ((acc % 9) < 4 && d > 0.5 && acc > ca && acc + d < cb) {
             const base = M.P.length / 3, [rx, rz] = norm(pts, i);
-            M.P.push(a.x - rx * 0.07, a.y + L + 0.01, a.z - rz * 0.07, a.x + rx * 0.07, a.y + L + 0.01, a.z + rz * 0.07,
-                     b.x - rx * 0.07, b.y + L + 0.01, b.z - rz * 0.07, b.x + rx * 0.07, b.y + L + 0.01, b.z + rz * 0.07);
+            for (const p of [a, b]) for (const o of [-0.07, 0.07]) {
+              const x = p.x + rx * o, z = p.z + rz * o;
+              M.P.push(x, yAt(p, x, z) + L + 0.01, z);
+            }
             M.I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
           }
           acc += d;
         }
       }
-      if (e.bridge) { B = RANKS[0]; bridge(dense(e), w + (hasPavement(e) ? 2.2 : 1), L + 0.15); }
-      else if (!e.tunnel && !ped) {
-        // in a cutting (the ground beside the street a metre or more above it): a retaining wall up to the ground
-        const edge = w + (hasPavement(e) ? 2.2 : 1);
-        B = RANKS[0]; col.setHex(CONCRETE);
-        for (const side of [-1, 1]) {
-          const tops = pts.map((p, i) => { const [rx, rz] = norm(pts, i, ends); return Terrain.height(p.x + rx * side * (edge + 3), p.z + rz * side * (edge + 3)) - p.y; });
-          for (let i = 0; i < pts.length - 1; i++) {
-            if (Math.min(tops[i], tops[i + 1]) < 1.0) continue;
-            const base = B.P.length / 3;
-            for (let f = 0; f < 2; f++) for (const k of [i, i + 1]) {     // (each face its own vertices, as in wall())
-              const p = pts[k], [rx, rz] = norm(pts, k, ends), o = side * edge;
-              push(p.x + rx * o, p.y + tops[k] + 0.3, p.z + rz * o); push(p.x + rx * o, p.y - 0.3, p.z + rz * o);
-            }
-            B.I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 6, base + 5, base + 5, base + 6, base + 7);
-          }
-        }
+      if (e.bridge) {
+        const h = w + (hasPavement(e) ? 2.2 : 1), g0 = besideDeck(e, -1), g1 = besideDeck(e, 1), dp = dense(e);
+        B = RANKS[0]; bridge(dp, h, L + 0.15, [g0 === null, g1 === null], [-h - (g0 || 0) / 2, h + (g1 || 0) / 2]);
+        // the gap to the deck beside it, closed (half from each side)
         B = RANKS[rank(e.cls)];
+        if (g0) flatStrip(dp, -h - g0 / 2 - 0.05, -h, L, PAVING);
+        if (g1) flatStrip(dp, h, h + g1 / 2 + 0.05, L, PAVING);
       }
+      // (no retaining walls: the ground beside a street is graded to it, see grade())
     }
     // real tram bridges get the same structure under their track
     B = RANKS[0];
@@ -1013,22 +1345,38 @@ const City = {
       for (const o of [-0.75, 0.68]) flatStrip(pts, o, o + 0.07, 0.45, STEEL);
     }
     // the junction surfaces
-    for (const j of junctions) { useTile(j.c.x, j.c.z); B = RANKS[rank(j.top.cls)]; fan(j.c, j.ring, ASPHALT[j.top.cls] ?? ASPHALT[6]); }
+    for (const j of junctions) {
+      useTile(j.c.x, j.c.z); B = RANKS[rank(j.top.cls)];
+      const hex = ASPHALT[j.top.cls] ?? ASPHALT[6];
+      if (j.g) fill(j.ring, hex, 0.15); else fan(j.c, j.ring, hex);
+    }
 
     const grp = new THREE.Group();
-    const geo = (P, C, I) => {
+    // the ground's normal, for whatever lies on it: every piece over the same spot is lit the same
+    const groundNormal = (x, z) => {
+      const d = 2.5, dx = (gy(x + d, z) - gy(x - d, z)) / (2 * d), dz = (gy(x, z + d) - gy(x, z - d)) / (2 * d), l = Math.hypot(dx, 1, dz);
+      return [-dx / l, 1 / l, -dz / l];
+    };
+    const geo = (P, C, I, G) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
       if (C) g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
-      g.setIndex(I); g.computeVertexNormals();
+      g.setIndex(P.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(I, 1) : new THREE.Uint16BufferAttribute(I, 1));
+      g.computeVertexNormals();
+      if (G) {
+        const N = g.attributes.normal.array;
+        for (let v = 0; v < G.length; v++) if (G[v]) { const n = groundNormal(P[3 * v], P[3 * v + 2]); N[3 * v] = n[0]; N[3 * v + 1] = n[1]; N[3 * v + 2] = n[2]; }
+      }
       return g;
     };
     const off = (f, u) => ({ polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: u });
-    const rankMat = [0, 1, 2].map((r) => new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-2 - r, -4 - 2 * r) }));
-    const markMat = new THREE.MeshLambertMaterial({ color: 0xe8e6df, ...off(-5, -10) });
+    const rankMat = [0, 1, 2, 3, 4].map((r) => new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-2 - r, -4 - 2 * r) }));
+    const vergeMat = new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-1.5, -3) });
+    const markMat = new THREE.MeshLambertMaterial({ color: 0xe8e6df, ...off(-8, -16) });
     for (const [k, t] of tiles) {
       const c = Lod.tileCentre(k), tg = new THREE.Group();
-      t.R.forEach((R, r) => { if (R.P.length) tg.add(new THREE.Mesh(geo(R.P, R.C, R.I), rankMat[r])); });
+      if (t.S.P.length) tg.add(new THREE.Mesh(geo(t.S.P, t.S.C, t.S.I, t.S.G), vergeMat));
+      t.R.forEach((R, r) => { if (R.P.length) tg.add(new THREE.Mesh(geo(R.P, R.C, R.I, R.G), rankMat[r])); });
       if (!tg.children.length) continue;
       grp.add(tg); Lod.add(tg, c.x, c.z, 7000);                       // streets: out to 7 km (then the ground map)
       if (t.M.P.length) { const mk = new THREE.Mesh(geo(t.M.P, null, t.M.I), markMat); grp.add(mk); Lod.add(mk, c.x, c.z, 1500); }

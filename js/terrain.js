@@ -1,4 +1,42 @@
 'use strict';
+// The 2.5 m points of refined ground, by id (fj * fnx + fi), as a Map would keep them (get, set, has, keys, size),
+// but in blocks of F × F floats, one per 10 m cell that has any: millions of points in a few tens of megabytes.
+class FineStore {
+  constructor(fnx, fnz, F) {
+    this.fnx = fnx; this.F = F; this.FF = F * F; this.bw = Math.ceil(fnx / F);
+    this.slot = new Int32Array(this.bw * Math.ceil(fnz / F)).fill(-1);
+    this.data = new Float32Array(this.FF * 1024).fill(NaN); this.block = new Int32Array(1024); this.n = 0; this.count = 0;
+  }
+  // the point's place in data (or -1, where no block has been made and make is false)
+  atXY(fi, fj, make) {
+    const F = this.F, bi = (fi / F) | 0, bj = (fj / F) | 0, k = bj * this.bw + bi;
+    let s = this.slot[k];
+    if (s < 0) {
+      if (!make) return -1;
+      s = this.slot[k] = this.n++;
+      if (this.n > this.block.length) {
+        const d = new Float32Array(this.data.length * 2).fill(NaN); d.set(this.data); this.data = d;
+        const b = new Int32Array(this.block.length * 2); b.set(this.block); this.block = b;
+      }
+      this.block[s] = k;
+    }
+    return s * this.FF + (fj - bj * F) * F + (fi - bi * F);
+  }
+  getXY(fi, fj) { const a = this.atXY(fi, fj, false); if (a < 0) return undefined; const v = this.data[a]; return v === v ? v : undefined; }
+  setXY(fi, fj, v) { const a = this.atXY(fi, fj, true); if (this.data[a] !== this.data[a]) this.count++; this.data[a] = v; return this; }
+  get(id) { const fi = id % this.fnx; return this.getXY(fi, (id - fi) / this.fnx); }
+  has(id) { return this.get(id) !== undefined; }
+  set(id, v) { const fi = id % this.fnx; return this.setXY(fi, (id - fi) / this.fnx, v); }
+  get size() { return this.count; }
+  *keys() {
+    const F = this.F, FF = this.FF;
+    for (let s = 0; s < this.n; s++) {
+      const k = this.block[s], bi = k % this.bw, bj = (k - bi) / this.bw;
+      for (let q = 0; q < FF; q++) if (this.data[s * FF + q] === this.data[s * FF + q]) yield (bj * F + ((q / F) | 0)) * this.fnx + bi * F + (q % F);
+    }
+  }
+}
+
 // Real-world heightfield: x = metres east, z = metres south (from the NW corner),
 // y = metres above the lowest point of the map (add map.minH for elevation a.s.l.).
 const Terrain = {
@@ -48,8 +86,8 @@ const Terrain = {
   F: 4,
   fineReset() {
     this.R = new Uint8Array((this.nx - 1) * (this.nz - 1));   // refined coarse cells
-    this.fine = new Map();                                       // fine vertex (fj * fnx + fi) -> height
     this.fnx = (this.nx - 1) * this.F + 1; this.fnz = (this.nz - 1) * this.F + 1;
+    this.fine = new FineStore(this.fnx, this.fnz, this.F);       // fine vertex (fj * fnx + fi) -> height
     this.fixed = new Set();                                      // fine vertices held to the plain grid's edge
   },
   // the plain 10 m surface (the two triangles per cell)
@@ -98,15 +136,22 @@ const Terrain = {
   isR(i, j) { return i >= 0 && j >= 0 && i < this.nx - 1 && j < this.nz - 1 && this.R[j * (this.nx - 1) + i] === 1; },
   // hold the fine points on the border of refined ground to the plain surface
   fixBorders() {
-    const F = this.F, fc = this.cell / F;
+    const F = this.F, fc = this.cell / F, st = this.fine, FF = F * F, cw = this.nx - 1, ch = this.nz - 1, R = this.R;
+    const isR = (a, b) => a >= 0 && b >= 0 && a < cw && b < ch && R[b * cw + a] === 1;
     this.fixed = new Set();
-    for (const id of this.fine.keys()) {
-      const fi = id % this.fnx, fj = (id / this.fnx) | 0, i = Math.floor(fi / F), j = Math.floor(fj / F), oi = fi % F === 0, oj = fj % F === 0;
-      // the cells this point touches
-      const is = oi ? [i - 1, i] : [i], js = oj ? [j - 1, j] : [j];
-      let all = true;
-      for (const a of is) for (const b of js) if (!this.isR(a, b)) all = false;
-      if (!all) { this.fine.set(id, this.coarse(fi * fc, fj * fc)); this.fixed.add(id); }
+    // (straight through the store's blocks: millions of points)
+    for (let s = 0; s < st.n; s++) {
+      const k = st.block[s], i = k % st.bw, j = (k - i) / st.bw;
+      for (let q = 0; q < FF; q++) {
+        const at = s * FF + q;
+        if (st.data[at] !== st.data[at]) continue;
+        const a = q % F, b = (q - a) / F, fi = i * F + a, fj = j * F + b;
+        // the cells this point touches
+        let all = isR(i, j);
+        if (all && a === 0) all = isR(i - 1, j);
+        if (all && b === 0) all = isR(i, j - 1) && (a !== 0 || isR(i - 1, j - 1));
+        if (!all) { st.data[at] = this.coarse(fi * fc, fj * fc); this.fixed.add(fj * this.fnx + fi); }
+      }
     }
   },
   // the height of fine point (fi, fj), or undefined
@@ -140,11 +185,18 @@ const Terrain = {
     // on the same split as the mesh, in the fine cell
     const F = this.F, fc = c / F;
     const fx = clamp(x / fc, i * F, (i + 1) * F - 0.0001), fz = clamp(z / fc, j * F, (j + 1) * F - 0.0001);
-    const a = Math.floor(fx), b = Math.floor(fz), tx = fx - a, tz = fz - b, g = (p, q) => this.fine.get(q * this.fnx + p);
-    if (tx + tz <= 1) { const h0 = g(a, b); return h0 + (g(a + 1, b) - h0) * tx + (g(a, b + 1) - h0) * tz; }
-    const h3 = g(a + 1, b + 1);
-    return h3 + (g(a, b + 1) - h3) * (1 - tx) + (g(a + 1, b) - h3) * (1 - tz);
+    const a = Math.floor(fx), b = Math.floor(fz), tx = fx - a, tz = fz - b, st = this.fine;
+    const h0 = st.getXY(a, b), h1 = st.getXY(a + 1, b), h2 = st.getXY(a, b + 1), h3 = st.getXY(a + 1, b + 1);
+    if (Terrain.splitPE(h0, h1, h2, h3)) {         // split along (a, b)-(a+1, b+1)
+      return tx >= tz ? h0 + (h1 - h0) * tx + (h3 - h1) * tz : h0 + (h2 - h0) * tz + (h3 - h2) * tx;
+    }
+    if (tx + tz <= 1) return h0 + (h1 - h0) * tx + (h2 - h0) * tz;
+    return h3 + (h2 - h3) * (1 - tx) + (h1 - h3) * (1 - tz);
   },
+
+  // a refined cell is split along the diagonal whose ends are nearer in height, so a sharp step (a cut between two
+  // roads at different levels) runs along the step rather than zig-zagging across it
+  splitPE(h0, h1, h2, h3) { return Math.abs(h0 - h3) < Math.abs(h1 - h2); },
 
   // the ground surface over cells i0..i1-1, j0..j1-1 (refined cells with their fine points); uv(x, z) -> [u, v].
   // step > 1: only every step-th grid point, for far away (and no refined cells); plain: no refined cells.
@@ -205,7 +257,8 @@ const Terrain = {
         for (let b = 0; b < F; b++) for (let a = 0; a < F; a++) {
           const fi = i * F + a, fj = j * F + b;
           const p = fv(fi, fj), q2 = fv(fi + 1, fj), d = fv(fi, fj + 1), e = fv(fi + 1, fj + 1);
-          idx.push(p, d, q2, q2, d, e);
+          if (this.splitPE(pos[3 * p + 1], pos[3 * q2 + 1], pos[3 * d + 1], pos[3 * e + 1])) idx.push(p, d, e, p, e, q2);
+          else idx.push(p, d, q2, q2, d, e);
         }
       } else {
         const a = r * w + q, b = a + 1, d = a + w, e = d + 1;

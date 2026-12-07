@@ -564,8 +564,9 @@ const Game = {
       v: 2, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
       fare: this.fare, weather: this.weather, seed: this.seed, history: this.history, dayOver: this.dayOver,
       stops: Net.stopList().map((s) => ({ id: s.id, x: +s.x.toFixed(2), z: +s.z.toFixed(2), e: s.e.id, s: +s.s.toFixed(2), name: s.name, platform: s.platform })),
-      lines: Net.lines.map((l) => ({ id: l.id, name: l.name, color: l.color, mode: l.mode, model: l.model, stops: l.stops, n: l.n, offpeak: l.offpeak })),
-      track: [...Net.track], wire: [...Net.wire], lane: [...Net.lane], nextStop: Net.nextStop, nextLine: Net.nextLine,
+      lines: Net.lines.map((l) => ({ id: l.id, name: l.name, color: l.color, mode: l.mode, model: l.model, stops: l.stops, n: l.n, offpeak: l.offpeak,
+        via: (l.via || []).map((v) => ({ k: v.k, e: v.e.id, s: +v.s.toFixed(2), x: +v.x.toFixed(2), z: +v.z.toFixed(2) })) })),
+      track: [...Net.track], turns: [...Net.turns], wire: [...Net.wire], lane: [...Net.lane], nextStop: Net.nextStop, nextLine: Net.nextLine,
       // where the map was and which street data it used, so a save survives the map being enlarged or re-downloaded
       bbox: this.map.bbox, data: this.dataStamp(), poles: OH.serialize(), plans: typeof Plans !== 'undefined' ? Plans.serialize() : [], nextPlan: typeof Plans !== 'undefined' ? Plans.next : 1,
       at: { track: this.edgeSpots(Net.track), wire: this.edgeSpots(Net.wire), lane: this.edgeSpots(Net.lane) },
@@ -606,7 +607,7 @@ const Game = {
       }
       if (kind === 'lane' && !spots.length) lanesLost += (d.lane || []).length;
     }
-    if (sameData) OH.restore(d.poles);
+    if (sameData) { OH.restore(d.poles); for (const k of d.turns || []) Net.turns.add(k); }
     const plansLost = typeof Plans !== 'undefined' ? Plans.restore(d.plans, sameData) : 0;
     if (d.nextPlan && typeof Plans !== 'undefined') Plans.next = Math.max(Plans.next, d.nextPlan);
     if (plansLost) lost.push(`${plansLost} plan${plansLost > 1 ? 's' : ''} (the map has changed)`);
@@ -614,9 +615,15 @@ const Game = {
     Net.nextStop = d.nextStop || Net.stops.size + 1; Net.nextLine = d.nextLine || d.lines.length + 1;
     for (const ld of d.lines) {
       const line = { ...ld, stops: ld.stops.filter((id) => Net.stops.has(id)), vehicles: [], lastDep: [-1e9, -1e9], stats: Line.newStats() };
+      // via points: on their street, found again by where they were if the street data has changed
+      line.via = (ld.via || []).map((v) => {
+        let [x, z] = move ? move(v.x, v.z) : [v.x, v.z], e = sameData ? City.edges[v.e] : null, s = v.s;
+        if (!e) { const ne = City.nearestEdge(x, z, 20, (q) => !q.tunnel && q.cls !== 0); if (!ne) return null; e = ne.e; s = ne.s; x = ne.x; z = ne.z; }
+        return { via: true, k: Math.min(v.k, line.stops.length - 1), e, s, x, z, name: 'via' };
+      }).filter((v) => v && v.k > 0);
       if ((!sameData || (d.v || 1) < 2) && line.stops.length >= 2 && line.mode !== 'bus') {
         // track and wires this line ran on were paid for: lay them again where the new streets need them
-        const plan = Net.planLine(line.mode, line.stops.map((id) => Net.stops.get(id)), line.model, { layTrack: true });
+        const plan = Net.planLine(line.mode, Net.lineRefs(line), line.model, { layTrack: true });
         if (plan.ok) { for (const e of plan.track || []) Net.track.add(e.id); for (const e of plan.wire || []) Net.wire.add(e.id); Net.changed(); }
       }
       if (line.stops.length < 2 || !Line.route(line)) { lost.push('line ' + ld.name); continue; }

@@ -6,11 +6,15 @@
 const Plans = {
   list: [], next: 1, version: 0,
   reset() { this.list = []; this.next = 1; this.touch(); },
-  touch() { this.version++; this._track = null; this._lane = null; },
+  touch() { this.version++; this._track = null; this._lane = null; this._wire = null; },
   // is this street's track (or lane) planned?
   trackPlanned(e) {
     if (!this._track) { this._track = new Set(); for (const p of this.list) if (p.kind === 'track') for (const id of p.edges) this._track.add(id); }
     return this._track.has(e.id);
+  },
+  wirePlanned(e) {
+    if (!this._wire) { this._wire = new Set(); for (const p of this.list) if (p.kind === 'wire') for (const id of p.edges) this._wire.add(id); }
+    return this._wire.has(e.id);
   },
   lanePlan(e) { return this.list.find((p) => p.kind === 'lane' && p.edges.includes(e.id)) || null; },
   add(p) { p.id = this.next++; this.list.push(p); this.touch(); return p; },
@@ -19,6 +23,7 @@ const Plans = {
   // a line's stops as Net.planLine wants them: built stops, or new spots (a stop built here since counts)
   lineRefs(p) {
     return p.refs.map((r) => {
+      if (r.via) return { via: true, e: r.e, s: r.s, x: r.x, z: r.z, name: 'via' };
       if (r.id) return Net.stops.get(r.id) || null;
       const st = Net.stopNear(r.x, r.z, 6);
       return st || { e: r.e, s: r.s, x: r.x, z: r.z, name: r.name };
@@ -30,6 +35,7 @@ const Plans = {
       const es = p.edges.map((id) => City.edges[id]);
       return { cost: Net.trackCost(es), ok: true };
     }
+    if (p.kind === 'wire') return { cost: Net.wireCost(p.edges.map((id) => City.edges[id])), ok: true };
     if (p.kind === 'lane') {
       let c = 0; for (const id of p.edges) if (!Net.lane.has(id)) c += City.edges[id].len * LANE_COST;
       return { cost: c, ok: true };
@@ -54,6 +60,7 @@ const Plans = {
     if (!pr.ok) return pr.why;
     if (Game.money < pr.cost) return `not enough money: ${money(pr.cost)} needed`;
     if (p.kind === 'track') Net.layTrack(p.edges.map((id) => City.edges[id]));
+    else if (p.kind === 'wire') Net.addWire(p.edges.map((id) => City.edges[id]));
     else if (p.kind === 'lane') { for (const id of p.edges) Net.lane.add(id); Net.changed(); }
     else if (p.kind === 'stop') Net.addStop({ e: City.edges[p.e], s: p.s, x: p.x, z: p.z, name: p.name });
     else Net.addLine(pr.plan, this.lineRefs(p), p.model, p.n);
@@ -63,9 +70,10 @@ const Plans = {
   },
   title(p) {
     if (p.kind === 'track') { const L = p.edges.reduce((a, id) => a + City.edges[id].len, 0); return `🛤 Track · ${(L / 1000).toFixed(2)} km · ${esc(p.name || '')}`; }
+    if (p.kind === 'wire') { const L = p.edges.reduce((a, id) => a + City.edges[id].len, 0); return `🚎 Overhead wire · ${(L / 1000).toFixed(2)} km · ${esc(p.name || '')}`; }
     if (p.kind === 'lane') return `🟥 Priority lane · ${esc(p.name || '')}`;
     if (p.kind === 'stop') return `🚏 Stop · ${esc(p.name)}`;
-    return `${MODES[p.mode].icon} ${MODES[p.mode].name} line · ${p.refs.length} stops · ${esc(p.refs[0].name)} – ${esc(p.refs[p.refs.length - 1].name)} · ${p.n} × ${VEHICLES[p.model].name}`;
+    return `${MODES[p.mode].icon} ${MODES[p.mode].name} line · ${p.refs.filter((r) => !r.via).length} stops · ${esc(p.refs[0].name)} – ${esc(p.refs[p.refs.length - 1].name)} · ${p.n} × ${VEHICLES[p.model].name}`;
   },
   where(p) {
     if (p.kind === 'stop') return { x: p.x, z: p.z, d: 500 };
@@ -76,7 +84,7 @@ const Plans = {
 
   serialize() {
     return this.list.map((p) => p.kind === 'line'
-      ? { ...p, refs: p.refs.map((r) => (r.id ? { id: r.id, x: r.x, z: r.z, name: r.name } : { e: r.e.id, s: r.s, x: r.x, z: r.z, name: r.name })) }
+      ? { ...p, refs: p.refs.map((r) => (r.id ? { id: r.id, x: r.x, z: r.z, name: r.name } : { e: r.e.id, s: r.s, x: r.x, z: r.z, name: r.name, via: r.via || undefined })) }
       : { ...p });
   },
   // plans are kept only while the street data is the same as when they were drawn
@@ -98,32 +106,40 @@ Object.assign(App, {
 
   // ---------- 🛤 the Track tool ----------
   trackOk(e) { return !e.tunnel && e.cls !== 0 && e.cls !== PED && e.grade <= TRAM_MAX_GRADE; },
+  // the 🛤 Track and 🚎 Wire tools work alike: click points along the streets, and it follows them
+  laying() {
+    return this.tool === 'wire'
+      ? { kind: 'wire', mode: 'wire', ok: (e) => City.canUse('wire', e, true), has: (e) => Net.has.wire(e), cost: (es) => Net.wireCost(es), what: 'overhead wire', who: 'a trolleybus' }
+      : { kind: 'track', mode: 'tram', ok: (e) => this.trackOk(e), has: (e) => Net.has.track(e), cost: (es) => Net.trackCost(es), what: 'track', who: 'a tram' };
+  },
   trackHover(p, r) {
-    const ne = City.nearestEdge(p.x, p.z, r, (e) => this.trackOk(e));
-    if (!ne) return '<span class="dim">Point at a street trams can use (not a motorway, not steeper than 8.5%).</span>';
+    const K = this.laying();
+    const ne = City.nearestEdge(p.x, p.z, r, K.ok);
+    if (!ne) return K.kind === 'wire' ? '<span class="dim">Point at a street (not a footpath).</span>' : '<span class="dim">Point at a street trams can use (not a motorway, not steeper than 8.5%).</span>';
     const ref = { e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z };
     this.hover = { kind: 'tpoint', ref };
-    this.cursorAt(ref.x, ne.e.poly.at(ref.s).y, ref.z, Net.has.track(ne.e) ? 0x3dff9a : 0xffa31a);
+    this.cursorAt(ref.x, ne.e.poly.at(ref.s).y, ref.z, K.has(ne.e) ? 0x3dff9a : 0xffa31a);
     const d = this.tdraft;
-    if (!d) return `${esc(ne.e.name || ROADS[ne.e.cls][0])}${Net.has.track(ne.e) ? ' · has track' : Plans.trackPlanned(ne.e) ? ' · track planned' : ''}<br>Click to start the track here.`;
-    const last = d.pts[d.pts.length - 1], r2 = City.route('tram', last, ref, Net.has);
-    if (!r2) return '<span class="warn">No way for a tram from the last point to here.</span>';
-    const es = r2.map((q) => q.e), c = Net.trackCost(es.filter((e) => !d.edges.has(e.id)));
+    if (!d) return `${esc(ne.e.name || ROADS[ne.e.cls][0])}${K.has(ne.e) ? ` · has ${K.what}` : K.kind === 'track' && Plans.trackPlanned(ne.e) ? ' · track planned' : K.kind === 'wire' && Plans.wirePlanned(ne.e) ? ' · wire planned' : ''}<br>Click to start the ${K.what} here.`;
+    const last = d.pts[d.pts.length - 1], r2 = City.route(K.mode, last, ref, Net.has);
+    if (!r2) return `<span class="warn">No way for ${K.who} from the last point to here.</span>`;
+    const es = r2.map((q) => q.e), c = K.cost(es.filter((e) => !d.edges.has(e.id)));
     const pts = [];
     for (const q of r2) for (const x of City.piecePoints(q.e, q.s0, q.s1)) pts.push(x);
     const pos = [], idx = [], w = clamp(this.camDist() / 300, 2, 14);
     Render.ribbon(pts, 0, w, 1.3, pos, idx);
     this.hoverMesh = Render.meshOf(pos, idx, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthTest: false }));
     this.hoverMesh.renderOrder = 8; this.scene.add(this.hoverMesh);
-    return `+${Math.round(es.reduce((a, e) => a + (Net.has.track(e) || d.edges.has(e.id) ? 0 : e.len), 0))} m of new track · ${money(c)}<br>Click to add this stretch.`;
+    return `+${Math.round(es.reduce((a, e) => a + (K.has(e) || d.edges.has(e.id) ? 0 : e.len), 0))} m of new ${K.what} · ${money(c)}<br>Click to add this stretch.`;
   },
   trackClick() {
     const h = this.hover;
     if (!h || h.kind !== 'tpoint') return;
     const ref = h.ref;
-    if (!this.tdraft) { this.tdraft = { pts: [ref], legs: [], edges: new Set() }; this.drawTrackDraft(); this.hint(); return; }
-    const d = this.tdraft, r = City.route('tram', d.pts[d.pts.length - 1], ref, Net.has);
-    if (!r) { UI.toast('No way for a tram from the last point to there.'); return; }
+    const K = this.laying();
+    if (!this.tdraft) { this.tdraft = { kind: K.kind, pts: [ref], legs: [], edges: new Set() }; this.drawTrackDraft(); this.hint(); return; }
+    const d = this.tdraft, r = City.route(K.mode, d.pts[d.pts.length - 1], ref, Net.has);
+    if (!r) { UI.toast(`No way for ${K.who} from the last point to there.`); return; }
     d.pts.push(ref); d.legs.push(r);
     this.trackEdges();
     this.drawTrackDraft(); this.hint();
@@ -137,19 +153,33 @@ Object.assign(App, {
     this.trackEdges(); this.drawTrackDraft(); this.hint();
   },
   cancelTrack() { this.tdraft = null; this.clearPreview(); this.hint(); },
-  trackDraftCost() { const d = this.tdraft; return d ? Net.trackCost([...d.edges].map((id) => City.edges[id])) : 0; },
+  trackDraftCost() { const d = this.tdraft; return d ? this.laying().cost([...d.edges].map((id) => City.edges[id])) : 0; },
   finishTrack() {
-    const d = this.tdraft;
+    const d = this.tdraft, K = this.laying();
     if (!d || !d.edges.size) { UI.toast('Click at least two points along the streets.'); return; }
-    const es = [...d.edges].map((id) => City.edges[id]), c = Net.trackCost(es);
+    const es = [...d.edges].map((id) => City.edges[id]), c = K.cost(es);
     const name = [...new Set(es.map((e) => e.name).filter(Boolean))].slice(0, 2).join(', ');
+    if (K.kind === 'wire') {
+      const L = es.reduce((a, e) => a + (K.has(e) ? 0 : e.len), 0);
+      if (this.planMode) {
+        Plans.add({ kind: 'wire', edges: [...d.edges], name });
+        UI.toast(`Planned ${(L / 1000).toFixed(2)} km of overhead wire. Build it from 📐 Plans.`);
+      } else {
+        if (!c) { UI.toast('There is overhead wire along all of that already.'); this.cancelTrack(); return; }
+        if (Game.money < c) { UI.toast(`Not enough money: ${money(c)} needed.`); return; }
+        Net.addWire(es); Game.spend(c, 'built');
+        UI.toast(`Strung ${Math.round(L)} m of overhead wire with its supports (${money(c)}). Trolleybus lines can run along it: draw one with the Line tool (3).`);
+      }
+      this.tdraft = null; this.clearPreview(); this.hint();
+      return;
+    }
     if (this.planMode) {
       Plans.add({ kind: 'track', edges: [...d.edges], name });
       UI.toast(`Planned ${(es.reduce((a, e) => a + e.len, 0) / 1000).toFixed(2)} km of track. Build it from 📐 Plans.`);
     } else {
       if (!c) { UI.toast('There is track along all of that already.'); this.cancelTrack(); return; }
       if (Game.money < c) { UI.toast(`Not enough money: ${money(c)} needed.`); return; }
-      Net.layTrack(es); Game.spend(c, 'built');
+      Net.layTurns(d.legs); Net.layTrack(es); Game.spend(c, 'built');
       UI.toast(`Laid ${Math.round(c / TRACK_COST)} m of tram track (${money(c)}). Draw a tram line along it with the Line tool (3).`);
     }
     this.tdraft = null; this.clearPreview(); this.hint();
@@ -158,8 +188,8 @@ Object.assign(App, {
     this.clearPreview();
     const d = this.tdraft;
     if (!d) return;
-    const w = clamp(this.camDist() / 250, 2.5, 18);
-    for (const [col, pick] of [[0x3dff9a, (e) => Net.has.track(e)], [0xffa31a, (e) => !Net.has.track(e)]]) {
+    const w = clamp(this.camDist() / 250, 2.5, 18), K = this.laying();
+    for (const [col, pick] of [[0x3dff9a, (e) => K.has(e)], [0xffa31a, (e) => !K.has(e)]]) {
       const pos = [], idx = [];
       for (const id of d.edges) { const e = City.edges[id]; if (pick(e)) Render.ribbon(Render.edgePts(e), 0, w * 1.6, 1.0, pos, idx); }
       if (!pos.length) continue;
@@ -173,6 +203,13 @@ Object.assign(App, {
   },
   trackHint() {
     const d = this.tdraft;
+    if (this.tool === 'wire') {
+      if (!d) return `🚎 <b>Overhead wire</b> (${money(WIRE_COST)}/m of street, plus its supports)${this.planMode ? ' · <b class="plan">📐 planning</b>' : ''}: click a point on a street, then more points along the way; the wire follows the streets. Trolleybuses run only under wire (a new line strings what it's missing by itself, too).`;
+      const c = this.trackDraftCost(), L = [...d.edges].reduce((a, id) => a + (Net.has.wire(City.edges[id]) ? 0 : City.edges[id].len), 0);
+      return `🚎 ${this.planMode ? '<b class="plan">Planned</b> wire' : 'New overhead wire'} · ${(L / 1000).toFixed(2)} km new · ` +
+        (this.planMode ? `free to plan, ${money(c)} to build now` : `<b class="${Game.money >= c ? 'good' : 'bad'}">${money(c)}</b>`) +
+        '<br><span class="dim">Click to add points · right-click or Backspace removes the last · Enter strings it · Esc cancels</span>';
+    }
     if (!d) return `🛤 <b>Track</b> (${money(TRACK_COST)}/m of street)${this.planMode ? ' · <b class="plan">📐 planning</b>' : ''}: click a point on a street, then more points along the way; the track follows the streets, over the track that's there where it can. Trams only run where there is track.`;
     const c = this.trackDraftCost(), L = [...d.edges].reduce((a, id) => a + (Net.has.track(City.edges[id]) ? 0 : City.edges[id].len), 0);
     return `🛤 ${this.planMode ? '<b class="plan">Planned</b> track' : 'New track'} · ${(L / 1000).toFixed(2)} km new · ` +
@@ -216,7 +253,7 @@ Object.assign(App, {
       r.querySelector('.pl-del').onclick = () => { Plans.remove(p); this.refreshPlansPanel(); };
     }
     $('#pp-all').onclick = () => {
-      const order = ['track', 'lane', 'stop', 'line'];
+      const order = ['track', 'wire', 'lane', 'stop', 'line'];
       let built = 0, err = null;
       for (const k of order) for (const p of Plans.list.filter((q) => q.kind === k)) { const e = Plans.build(p); if (e) err = err || e; else built++; }
       UI.toast(`Built ${built} plan${built === 1 ? '' : 's'}.` + (err ? ` Some couldn't be: ${err}.` : ''));
@@ -237,6 +274,7 @@ Object.assign(App, {
     const tp = [], ti = [], lp = [], li = [], rp = [], ri = [];
     for (const p of Plans.list) {
       if (p.kind === 'track') for (const id of p.edges) { const e = City.edges[id]; if (!Net.has.track(e)) { Render.ribbon(Render.edgePts(e), -TRACK_GAP, 2.6, 0.45, tp, ti); Render.ribbon(Render.edgePts(e), TRACK_GAP, 2.6, 0.45, tp, ti); } }
+      if (p.kind === 'wire') for (const id of p.edges) { const e = City.edges[id]; if (!Net.has.wire(e)) Render.ribbon(Render.edgePts(e), 0, 0.8, 6.5, tp, ti); }
       if (p.kind === 'lane') for (const id of p.edges) { const e = City.edges[id], o = laneOffset(e); Render.ribbon(Render.edgePts(e), o, 3, 0.45, tp, ti); Render.ribbon(Render.edgePts(e), -o, 3, 0.45, tp, ti); }
       if (p.kind === 'line') {
         const refs = Plans.lineRefs(p);
@@ -245,7 +283,7 @@ Object.assign(App, {
           if (pl.ok) Render.ribbon(pl.dirs[0].poly.pts, 3, 3.5, 0.7, lp, li);
         }
       }
-      const spots = p.kind === 'stop' ? [p] : p.kind === 'line' ? p.refs.filter((r) => !r.id) : [];
+      const spots = p.kind === 'stop' ? [p] : p.kind === 'line' ? p.refs.filter((r) => !r.id && !r.via) : [];
       for (const s of spots) {
         const y = Terrain.height(s.x, s.z) + 0.8, N = 16, base = rp.length / 3;
         for (let k = 0; k < N; k++) {

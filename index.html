@@ -75,6 +75,7 @@
     <button data-tool="stop" title="2 · €2 000"><span>🚏</span>Stop</button>
     <button data-tool="line" title="3 · draw a line through stops"><span>〰</span>Line</button>
     <button data-tool="track" title="4 · lay tram track, €150 per metre of street"><span>🛤</span>Track</button>
+    <button data-tool="wire" title="8 · string trolleybus overhead wire, €30 per metre of street plus its supports"><span>🚎</span>Wire</button>
     <button data-tool="lane" title="5 · €25 per metre of street"><span>🟥</span>Priority lane</button>
     <button data-tool="remove" title="6"><span>✕</span>Remove</button>
     <button data-tool="poles" title="7 · edit the overhead wire's poles"><span>⊥</span>Poles</button>
@@ -146,6 +147,7 @@
   <div id="stop-panel" class="side-panel" hidden>
     <div class="ph"><input id="sp-name" maxlength="40" aria-label="Stop name"><button id="sp-close" aria-label="Close">✕</button></div>
     <div id="sp-info"></div>
+    <button id="sp-move" class="ghost-btn" title="Put this stop somewhere else: its lines are rerouted">✥ Move stop</button>
     <button id="sp-remove" class="ghost-btn danger-btn"></button>
   </div>
 

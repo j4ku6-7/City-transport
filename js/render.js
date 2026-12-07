@@ -41,7 +41,8 @@ const Render = {
   },
 
   // a flat strip along points [{x,y,z}], shifted sideways by `off`, `w` wide, `lift` above them
-  ribbon(pts, off, w, lift, pos, idx) {
+  // drape: each edge of the strip on the ground beneath it (as the streets are), except points marked fix (bridges)
+  ribbon(pts, off, w, lift, pos, idx, drape = false) {
     const n = pts.length;
     if (n < 2) return;
     const base = pos.length / 3;
@@ -49,8 +50,9 @@ const Render = {
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
       let dx = b.x - a.x, dz = b.z - a.z; const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
       const rx = -dz, rz = dx, o = typeof off === 'function' ? off(i) : off;
-      const p = pts[i];
-      pos.push(p.x + rx * (o - w / 2), p.y + lift, p.z + rz * (o - w / 2), p.x + rx * (o + w / 2), p.y + lift, p.z + rz * (o + w / 2));
+      const p = pts[i], x1 = p.x + rx * (o - w / 2), z1 = p.z + rz * (o - w / 2), x2 = p.x + rx * (o + w / 2), z2 = p.z + rz * (o + w / 2);
+      const dr = drape && !p.fix;
+      pos.push(x1, (dr ? Terrain.height(x1, z1) : p.y) + lift, z1, x2, (dr ? Terrain.height(x2, z2) : p.y) + lift, z2);
     }
     for (let i = 0; i < n - 1; i++) {
       const a = base + 2 * i;
@@ -79,6 +81,91 @@ const Render = {
     return out;
   },
 
+  // New track, as one network: each street's pair of tracks (a single one down a tram-only way) stops short of a
+  // junction, and curves join every pair of streets a tram can turn between, on the right-hand track each way,
+  // just as the trams drive it (into the real tracks too, where new track meets them). On the ground it is laid
+  // on the ground point by point, as the streets are.
+  newTrack(lay) {
+    const TRIM = 7, isT = (e) => !e.tunnel && Net.has.track(e);
+    const fixed = (e, pts) => (e.bridge ? pts.map((p) => ({ ...p, fix: true })) : pts);
+    // the point d metres along pts, with the direction there
+    const along = (pts, d) => {
+      let i = 0, acc = 0;
+      for (; i < pts.length - 2; i++) { const l = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z); if (acc + l >= d) break; acc += l; }
+      const a = pts[i], b = pts[i + 1], l = Math.hypot(b.x - a.x, b.z - a.z) || 1, t = clamp((d - acc) / l, 0, 1);
+      return { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t), ux: (b.x - a.x) / l, uz: (b.z - a.z) / l };
+    };
+    // pts from d0 to d1 metres along
+    const cut = (pts, d0, d1) => {
+      const out = [along(pts, d0)];
+      let acc = 0;
+      for (let i = 1; i < pts.length - 1; i++) {
+        acc += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+        if (acc > d0 + 0.3 && acc < d1 - 0.3) out.push(pts[i]);
+      }
+      out.push(along(pts, d1));
+      return out.map(({ x, y, z }) => ({ x, y, z }));
+    };
+    // turns: laid with the Track tool, and taken by the tram lines
+    const turns = new Set(Net.turns);
+    for (const l of Net.lines) if (l.mode === 'tram') for (const d of l.dirs || []) for (let i = 1; i < d.spans.length; i++) if (d.spans[i].e !== d.spans[i - 1].e) turns.add(Net.turnKey(d.spans[i - 1].e, d.spans[i].e));
+    const nodes = new Set();
+    for (const id of Net.track) { const e = City.edges[id]; if (!e.tunnel && !e.track0) { nodes.add(e.a); nodes.add(e.b); } }
+    const trim = new Map();         // `${edge id}:${node id}` -> how far short of that node its track stops
+    for (const n of nodes) {
+      const arms = [];
+      for (const j of n.adj) {
+        if (!isT(j.e) || j.e.a === j.e.b || arms.some((a) => a.e === j.e)) continue;
+        let pts = this.edgePts(j.e); if (!j.fwd) pts = [...pts].reverse();
+        const t = Math.min(TRIM, j.e.len * 0.4);
+        arms.push({ e: j.e, pts, t, P: along(pts, t), G: j.e.cls === TRAMWAY ? 0 : TRACK_GAP });
+      }
+      if (arms.length < 2) continue;
+      for (const a of arms) trim.set(`${a.e.id}:${n.id}`, a.t);
+      // which streets are joined here: a bend joins its two; at a junction the track runs straight on, and turns
+      // where it was laid turning or a tram line turns; a stub that would join nothing joins all it can
+      const pairs = new Set(), key = (A, B) => arms.indexOf(A) * 64 + arms.indexOf(B);
+      const join = (A, B) => { if (!(A.e.track0 && B.e.track0)) { pairs.add(key(A, B)); pairs.add(key(B, A)); } };
+      const dot = (A, B) => A.P.ux * B.P.ux + A.P.uz * B.P.uz;
+      if (arms.length === 2) join(arms[0], arms[1]);
+      else {
+        const straight = (A) => arms.reduce((b, B) => (B !== A && dot(A, B) < -0.7 && (!b || dot(A, B) < dot(A, b)) ? B : b), null);
+        for (const A of arms) { const B = straight(A); if (B && straight(B) === A) join(A, B); }
+        for (const A of arms) for (const B of arms) if (A !== B && turns.has(Net.turnKey(A.e, B.e))) join(A, B);
+        for (const A of arms) {
+          if (A.e.track0 || arms.some((B) => pairs.has(key(A, B)))) continue;
+          for (const B of arms) if (B !== A && dot(A, B) < 0.6) join(A, B);
+        }
+      }
+      // the track a tram takes out of arm a (coming in) or into arm a (going out): on the real track where
+      // that street has one, otherwise beside the street's middle, on the right
+      const end = (a, out) => {
+        const dx = out ? a.P.ux : -a.P.ux, dz = out ? a.P.uz : -a.P.uz;
+        if (a.e.track0) { const pr = City.trackPair(a.P.x, a.P.z, dx, dz); if (pr) return { x: pr[1].x, y: pr[1].y, z: pr[1].z }; }
+        return { x: a.P.x - dz * a.G, y: a.P.y, z: a.P.z + dx * a.G };
+      };
+      for (const A of arms) for (const B of arms) {
+        if (!pairs.has(key(A, B))) continue;
+        const S = end(A, false), E = end(B, true), k = Math.hypot(E.x - S.x, E.z - S.z) * 0.4;
+        const c1 = { x: S.x - A.P.ux * k, z: S.z - A.P.uz * k }, c2 = { x: E.x - B.P.ux * k, z: E.z - B.P.uz * k };
+        const fix = A.e.bridge || B.e.bridge, m = Math.max(4, Math.ceil(Math.hypot(E.x - S.x, E.z - S.z) / 1.5)), pts = [];
+        for (let i = 0; i <= m; i++) {
+          const t = i / m, u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+          pts.push({ x: a * S.x + b * c1.x + c * c2.x + d * E.x, y: lerp(S.y, E.y, t), z: a * S.z + b * c1.z + c * c2.z + d * E.z, fix });
+        }
+        lay(pts, 0, false, true);
+      }
+    }
+    for (const id of Net.track) {
+      const e = City.edges[id];
+      if (e.tunnel || e.track0) continue;
+      const pts = this.edgePts(e), ta = trim.get(`${e.id}:${e.a.id}`) || 0, tb = trim.get(`${e.id}:${e.b.id}`) || 0;
+      const run = fixed(e, ta || tb ? cut(pts, ta, e.len - tb) : pts);
+      if (e.cls === TRAMWAY) lay(run, 0, true, true);
+      else for (const side of [-1, 1]) lay(run, side * TRACK_GAP, false, true);
+    }
+  },
+
   // ---------- infrastructure: rebuilt when the network changes ----------
   rebuild() {
     // the overhead wire: redrawn on its own when poles change, and coloured by the check while being edited
@@ -95,10 +182,10 @@ const Render = {
     // track: the real tracks just as they lie, and new track down the middle of the street (standard gauge,
     // rails 1.435 m apart, set in a concrete strip in the street or in grass on a track of its own)
     const railP = [], railI = [], bedP = [], bedI = [], grassP = [], grassI = [];
-    const lay = (pts, o, grass) => {
-      if (grass) this.ribbon(pts, o, 3.0, 0.2, grassP, grassI); else this.ribbon(pts, o, 2.5, 0.2, bedP, bedI);
-      this.ribbon(pts, o - 0.72, 0.12, 0.27, railP, railI);
-      this.ribbon(pts, o + 0.72, 0.12, 0.27, railP, railI);
+    const lay = (pts, o, grass, drape = false) => {
+      if (grass) this.ribbon(pts, o, 3.0, 0.2, grassP, grassI, drape); else this.ribbon(pts, o, 2.5, 0.2, bedP, bedI, drape);
+      this.ribbon(pts, o - 0.72, 0.12, 0.27, railP, railI, drape);
+      this.ribbon(pts, o + 0.72, 0.12, 0.27, railP, railI, drape);
     };
     for (const t of City.trams || []) {
       if (t.tunnel) continue;
@@ -117,13 +204,7 @@ const Render = {
         i = j;
       }
     }
-    for (const id of Net.track) {
-      const e = City.edges[id];
-      if (e.tunnel || e.track0) continue;
-      const pts = this.edgePts(e);
-      if (e.cls === TRAMWAY) lay(pts, 0, true);
-      else for (const side of [-1, 1]) lay(pts, side * TRACK_GAP, false);
-    }
+    this.newTrack(lay);
     if (bedP.length) this.group.add(this.meshOf(bedP, bedI, this.mats.bed));
     if (grassP.length) this.group.add(this.meshOf(grassP, grassI, this.mats.trackGrass));
     if (railP.length) this.group.add(this.meshOf(railP, railI, this.mats.rail));

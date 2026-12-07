@@ -29,6 +29,7 @@ const VEHICLES = {
            desc: 'Long five-section tram for trunk lines.' },
 };
 const DRIVER_HOUR = 24;            // € per vehicle-hour in service
+const MOVE_COST = 500;              // moving a stop to another spot
 const STOP_COST = 2000, PLATFORM_COST = 5000, TRACK_COST = 150, WIRE_COST = 30, LANE_COST = 25;   // € (track and wire per metre of street)
 const UPKEEP = { stop: 6, platform: 10, track: 0.06, wire: 0.025, lane: 0.01 };                    // € per day (per metre for track, wire, lanes)
 const STOP_GAP = 60;               // metres between stops on the same street
@@ -42,6 +43,7 @@ const TRACK_GAP = 1.6;
 const Net = {
   reset() {
     this.stops = new Map(); this.lines = []; this.track = new Set(); this.wire = new Set(); this.lane = new Set();
+    this.turns = new Set();         // where laid track turns from one street into another: 'id-id', lower id first
     this.nextStop = 1; this.nextLine = 1; this.version = 0;
     // real tram tracks in the streets are there to use; overhead wire is always the player's own
     this.has = { track: (e) => e.track0 || this.track.has(e.id), wire: (e) => this.wire.has(e.id) };
@@ -57,7 +59,8 @@ const Net = {
 
   // ---------- stops ----------
   // where a stop would go near (x, z): { ok, msg, e, s, x, z, name }
-  stopSpot(x, z, mode = null, planned = false) {
+  // (ignore: a stop that's being moved, and so isn't in its own way)
+  stopSpot(x, z, mode = null, planned = false, ignore = null) {
     const fits = (e) => mode === 'tram' ? e.mainTram : mode ? e.mainRoad : (e.mainRoad || e.mainTram);
     const ne = City.nearestEdge(x, z, 35, (e) => !e.tunnel && e.cls !== 0 && fits(e));
     if (!ne) {
@@ -69,14 +72,14 @@ const Net = {
       return { ok: false, msg: `No tram track on ${ne.e.name || 'this street'}${planned ? ' (built or planned)' : ''}: lay it first with the 🛤 Track tool (4).` };
     }
     const out = { ok: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z };
-    const near = this.stopNear(ne.x, ne.z, STOP_GAP);
+    const near = this.stopNear(ne.x, ne.z, STOP_GAP, ignore);
     if (near) return { ok: false, msg: `Too close to ${near.name}: keep stops ${STOP_GAP} m apart.`, stop: near };
     out.name = this.nameFor(ne.e, ne.x, ne.z);
     return out;
   },
-  stopNear(x, z, r) {
+  stopNear(x, z, r, ignore = null) {
     let best = null, bd = r;
-    for (const s of this.stops.values()) { const d = Math.hypot(s.x - x, s.z - z); if (d < bd) { bd = d; best = s; } }
+    for (const s of this.stops.values()) { if (s === ignore) continue; const d = Math.hypot(s.x - x, s.z - z); if (d < bd) { bd = d; best = s; } }
     return best;
   },
   // name a stop after its street, and the nearest cross street or place if the street already has one
@@ -111,10 +114,16 @@ const Net = {
   // plan a line through these stops (existing stop objects or spots for new ones). Returns the routes and what must be built.
   // opts.planned: may run on planned track (for plans); opts.layTrack: lay the track it needs (old saves)
   hasFor(mode, opts = {}) { return mode !== 'tram' || opts.layTrack ? this.has : opts.planned ? this.hasTramPlan : this.hasTram; },
+  // refs may include via points ({ via: true, e, s, x, z }): the line is routed through them, without stopping
   planLine(mode, refs, model, opts = {}) {
     const has = this.hasFor(mode, opts);
     const out = { ok: true, msg: null, mode, dirs: [], newStops: 0, platforms: 0, track: [], wire: [], trackLen: 0, wireLen: 0, cost: 0, len: 0 };
-    if (refs.length < 2) { out.ok = false; out.msg = 'A line needs at least two stops.'; return out; }
+    // (a line starts and ends at a stop: via points before the first or after the last are left out)
+    let a0 = 0, a1 = refs.length - 1;
+    while (a0 < refs.length && refs[a0].via) a0++;
+    while (a1 >= 0 && refs[a1].via) a1--;
+    refs = refs.slice(a0, a1 + 1);
+    if (refs.filter((r) => !r.via).length < 2) { out.ok = false; out.msg = 'A line needs at least two stops.'; return out; }
     const pos = refs.map((r) => ({ e: r.e, s: r.s, x: r.x, z: r.z }));
     const len = (r) => r.reduce((s, p) => s + Math.abs(p.s1 - p.s0), 0);
     // skip = may leave out a middle stop whose leg would be a long detour (one-way streets): the line then
@@ -149,14 +158,16 @@ const Net = {
     for (const order of [fwd, back]) {
       const L = legs(order, order === back && mode !== 'tram');
       if (L.fail) {
-        const nm = (i) => refs[i].name || 'the new stop';
+        const nm = (i) => (refs[i].via ? 'a via point' : refs[i].name || 'the new stop');
         out.ok = false;
         out.msg = `No way for a ${MODES[mode].name.toLowerCase()} from ${nm(L.fail[0])} to ${nm(L.fail[1])}` +
           (mode === 'tram' ? (opts.layTrack ? ' (trams can\'t use motorways or climb streets steeper than 8.5%).' : ' on track. Lay the track first with the 🛤 Track tool (4).') : ' (one-way streets and pedestrian zones count).');
         return out;
       }
-      if (order === back) for (const i of fwd) if (!L.kept.includes(i)) out.oneWay.push(refs[i]);
-      out.dirs.push(this.buildDir(L.pieces, L.stopS, L.kept.map((i) => refs[i]), mode));
+      if (order === back) for (const i of fwd) if (!L.kept.includes(i) && !refs[i].via) out.oneWay.push(refs[i]);
+      // via points steer the route but aren't stops
+      const k = L.kept.map((i, n) => n).filter((n) => !refs[L.kept[n]].via);
+      out.dirs.push(this.buildDir(L.pieces, k.map((n) => L.stopS[n]), k.map((n) => refs[L.kept[n]]), mode));
     }
     out.len = out.dirs[0].len + out.dirs[1].len;
     // what has to be built
@@ -167,6 +178,7 @@ const Net = {
     // trolleybuses and trams both run off overhead wire (in tunnels it's on the ceiling, no poles needed)
     if (mode === 'trolley' || mode === 'tram') for (const e of need.values()) if (!this.has.wire(e)) { out.wire.push(e); out.wireLen += e.len; }
     for (const r of refs) {
+      if (r.via) continue;
       if (!r.id) out.newStops++;
       if (mode === 'tram' && !r.platform) out.platforms++;
     }
@@ -302,10 +314,23 @@ const Net = {
     return Math.max(2, v);
   },
 
+  // a line's stops and via points in order, as planLine takes them
+  lineRefs(line) {
+    const out = [], via = line.via || [];
+    line.stops.forEach((id, i) => { for (const v of via) if (v.k === i) out.push(v); out.push(this.stops.get(id)); });
+    return out;
+  },
+  // the via points among refs, each with k: how many stops come before it
+  viaOf(refs) {
+    const out = [];
+    let k = 0;
+    for (const r of refs) if (r.via) out.push({ via: true, k, e: r.e, s: r.s, x: r.x, z: r.z, name: 'via' }); else k++;
+    return out.filter((v) => v.k > 0 && v.k < k);
+  },
   addLine(plan, refs, model, count) {
     const T = VEHICLES[model];
     // build what's missing
-    const stops = refs.map((r) => r.id ? r : this.addStop(r));
+    const stops = refs.filter((r) => !r.via).map((r) => r.id ? r : this.addStop(r));
     if (plan.mode === 'tram') for (const s of stops) s.platform = true;
     for (const e of plan.track) this.track.add(e.id);
     this.addWire(plan.wire);
@@ -315,7 +340,7 @@ const Net = {
     const base = { tram: 1, trolley: 21, bus: 31 }[plan.mode];
     let num = base + sameMode;
     while (this.lines.some((l) => l.name === String(num))) num++;
-    const line = { id: this.nextLine++, name: String(num), color, mode: plan.mode, model, stops: stops.map((s) => s.id), n: count, offpeak: 0.6,
+    const line = { id: this.nextLine++, name: String(num), color, mode: plan.mode, model, stops: stops.map((s) => s.id), via: this.viaOf(refs), n: count, offpeak: 0.6,
                    vehicles: [], lastDep: [-1e9, -1e9], stats: Line.newStats() };
     this.lines.push(line);
     Line.route(line);
@@ -328,6 +353,17 @@ const Net = {
   // lay tram track along these streets (whole streets; what's there already is skipped): returns the cost
   trackCost(edges) { let c = 0; for (const e of new Set(edges)) if (!this.has.track(e)) c += e.len * TRACK_COST; return c; },
   layTrack(edges) { for (const e of edges) if (!this.has.track(e)) this.track.add(e.id); this.changed(); },
+  // stringing overhead wire along these streets (what's there already is skipped): wire and supports
+  wireCost(edges) {
+    const ids = [...new Set(edges.filter((e) => !this.has.wire(e)).map((e) => e.id))];
+    return ids.reduce((a, id) => a + City.edges[id].len * WIRE_COST, 0) + (ids.length ? OH.autoLayout(ids, true) : 0);
+  },
+  turnKey(a, b) { return a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`; },
+  // the turns along routes laid with the Track tool (lists of street pieces), so the switches go where it was laid
+  layTurns(legs) {
+    const es = legs.flat().map((q) => q.e);
+    for (let i = 1; i < es.length; i++) if (es[i] !== es[i - 1]) this.turns.add(this.turnKey(es[i - 1], es[i]));
+  },
   // string new overhead wire along these streets, with poles laid out automatically
   addWire(edges) {
     const ids = edges.map((e) => e.id).filter((id) => !this.wire.has(id));
@@ -366,8 +402,7 @@ const Line = {
   newStats() { return { riders: 0, revenue: 0, cost: 0, km: 0, loadSum: 0, loadN: 0, full: 0 }; },
   // (re)compute both directions' paths from the line's stops
   route(line) {
-    const refs = line.stops.map((id) => Net.stops.get(id));
-    const plan = Net.planLine(line.mode, refs, line.model);
+    const plan = Net.planLine(line.mode, Net.lineRefs(line), line.model);
     if (!plan.ok) return false;
     line.dirs = plan.dirs;
     line.ride = [Net.rideTimes(line, 0), Net.rideTimes(line, 1)];
