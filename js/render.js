@@ -348,6 +348,9 @@ const Render = {
     if (this.linesV === Net.version && Math.abs(width - this.lineWidth) / this.lineWidth < 0.25) return;
     this.linesV = Net.version; this.lineWidth = width;
     for (const c of [...this.lineGroup.children]) { this.lineGroup.remove(c); c.geometry.dispose(); }
+    // far out the ground is drawn coarser than the streets, and would cover stretches of line: there the lines go over
+    // everything, as on a map; nearer they're lifted with their width, so the street surfaces don't cut into them
+    const onTop = width >= 8, lift = 0.5 + width * 0.3;
     const slots = new Map();
     for (const l of Net.lines) for (const d of l.dirs || []) for (const sp of d.spans) {
       let a = slots.get(sp.e.id); if (!a) slots.set(sp.e.id, a = []);
@@ -365,9 +368,9 @@ const Render = {
           // trams already run on their track, off the street centre: keep the ribbon right beside it
           return width * 0.55 + a.indexOf(l.id) * width * 1.05 - (tram ? 0 : laneOffset(d.spans[k].e) * 0.6);
         };
-        this.ribbon(pts, off, width, 0.5, pos, idx);
+        this.ribbon(pts, off, width, lift, pos, idx);
       }
-      const m = this.meshOf(pos, idx, new THREE.MeshBasicMaterial({ color: l.color, transparent: true, opacity: 0.9, depthWrite: false,
+      const m = this.meshOf(pos, idx, new THREE.MeshBasicMaterial({ color: l.color, transparent: true, opacity: 0.9, depthWrite: false, depthTest: !onTop,
         polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -6 }));
       m.renderOrder = 3; m.userData.line = l;
       this.lineGroup.add(m);
