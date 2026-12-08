@@ -165,7 +165,7 @@ const City = {
       }
     };
     for (const [w, f] of m.waterLines || []) addLine(f, w >= 10 ? 'river' : 'creek', w / 2 + 1.5);
-    for (const [fl, f] of m.rails || []) if (!(fl & 4)) addLine(f, 'rail', 3.5);        // (not one up on a bridge)
+    for (const [fl, f] of m.rails || []) if (!(fl & 6)) addLine(f, 'rail', 3.5);        // (not one up on a bridge or in a tunnel)
     for (const [fl, f] of m.trams || []) if (!(fl & 6)) addLine(f, 'tram', 2.5);
     const polys = (m.water || []).map(([, ...rings]) => {
       const R = rings.map((f) => { const a = []; for (let i = 0; i < f.length; i += 2) a.push(f[i] / 10, f[i + 1] / 10); return a; });
@@ -876,7 +876,7 @@ const City = {
     };
     const list = [];
     for (const [fl, f] of this.map.rails || []) {
-      if (!(fl & 4) || f.length < 4) continue;
+      if (!(fl & 4) || fl & 2 || f.length < 4) continue;
       const raw = [];
       for (let i = 0; i < f.length; i += 2) raw.push({ x: f[i] / 10, z: f[i + 1] / 10 });
       const a = end(raw[0], raw[1]), b = end(raw[raw.length - 1], raw[raw.length - 2]);
@@ -1202,7 +1202,7 @@ const City = {
     // railways
     // (not those up on bridges: the ground under them is what they cross)
     // (the bed: the tracks themselves are built on it, see buildRoads)
-    for (const [fl, f] of m.rails) if (!(fl & 4)) { g.strokeStyle = '#8f8880'; g.lineWidth = fl & 1 ? 3 : 4; line(f); }
+    for (const [fl, f] of m.rails) if (!(fl & 6)) { g.strokeStyle = '#8f8880'; g.lineWidth = fl & 1 ? 3 : 4; line(f); }
     // building shadows (soft, offset away from the sun)
     g.fillStyle = 'rgba(70,60,50,0.16)';
     for (const b of m.buildings) {
@@ -1821,7 +1821,7 @@ const City = {
     // too many pieces) and the two rails on top, standard gauge, laid on the ground point by point
     const BED = 0xa59d92, SLEEPERS = 0x7a6e62, RAIL = 0xc4c2be;
     for (const [fl, f] of this.map.rails || []) {
-      if (fl & 4 || f.length < 4) continue;
+      if (fl & 6 || f.length < 4) continue;      // (bridges have their own; tunnels aren't seen)
       const P = [];             // a point every 3 m or less
       for (let i = 0; i < f.length; i += 2) {
         const x = f[i] / 10, z = f[i + 1] / 10, q = P[P.length - 1];

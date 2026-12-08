@@ -513,9 +513,11 @@ RAIL_RE = "^(rail|light_rail|narrow_gauge|funicular)$"
 
 
 def rail_entry(t, g):
-    """a railway line as the data file has it: [flags, points]; flags 1 a siding or yard track, 4 on a bridge"""
+    """a railway line as the data file has it: [flags, points]; flags 1 a siding or yard track, 2 in a tunnel (not
+    drawn, but trains go through), 4 on a bridge"""
     bridge = t.get("bridge") not in (None, "no", "abandoned")
-    return [(1 if t.get("service") else 0) | (4 if bridge else 0), flat(dp(g, 0.8 if not bridge else 0.3))]
+    tunnel = t.get("tunnel") in ("yes", "building_passage")
+    return [(1 if t.get("service") else 0) | (2 if tunnel else 0) | (4 if bridge and not tunnel else 0), flat(dp(g, 0.8 if not bridge else 0.3))]
 
 
 def refresh_rails(key):
@@ -552,14 +554,14 @@ def refresh_rails(key):
     for el in j["elements"]:
         t = el.get("tags", {})
         g = [P.xy(p["lat"], p["lon"]) for p in el.get("geometry", [])]
-        if len(g) >= 2 and t.get("tunnel") not in ("yes",):
+        if len(g) >= 2:
             rails.append(rail_entry(t, g))
     out["rails"] = rails
     with open(path, "w") as f:
         f.write(head + "] = ")
         json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
         f.write(";\n")
-    print(f"  {key}: {len(rails)} railway lines, {sum(1 for r in rails if r[0] & 4)} of them bridges", flush=True)
+    print(f"  {key}: {len(rails)} railway lines, {sum(1 for r in rails if r[0] & 4)} of them bridges, {sum(1 for r in rails if r[0] & 2)} tunnels", flush=True)
 
 
 def catalog_entry(m):
@@ -842,7 +844,7 @@ def bake(key):
                 trams.append([fl, flat(dp(g, 0.3))])
                 if not t.get("service"):
                     tram_lines.append(g)
-            elif t.get("tunnel") not in ("yes",):
+            else:
                 rails.append(rail_entry(t, g))
             continue
         if typ == "way" and t.get("highway"):

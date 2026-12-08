@@ -32,7 +32,7 @@ window.CITIES = {
   "tracks": 445,
   "wires": 390,
   "stations": 8,
-  "bytes": 18022660
+  "bytes": 18022938
  },
  "bern": {
   "key": "bern",
@@ -49,6 +49,6 @@ window.CITIES = {
   "tracks": 473,
   "wires": 353,
   "stations": 10,
-  "bytes": 8134545
+  "bytes": 8136613
  }
 };
