@@ -2,7 +2,7 @@
 """Download a real city (streets, buildings, water, parks, rail, places from OpenStreetMap; elevation from
 the AWS Terrain Tiles) and bake it into a JS data file the game loads with a <script> tag.
 
-Usage:  python3 tools/fetch_city.py [city ...]      (writes data/<city>.js; no names = all cities)
+Usage:  python3 tools/fetch_city.py [city ...]      (writes data/<city>.js and the menu's list data/cities.js; no names = all cities)
         python3 tools/fetch_city.py --rails [city ...]   (only the railways again, in cities already baked)
 
 Elevation: Slovak cities use the national airborne-laser terrain model DMR 5.0 (ÚGKK SR, CC BY 4.0), the bare
@@ -553,6 +553,38 @@ def refresh_rails(key):
     print(f"  {key}: {len(rails)} railway lines, {sum(1 for r in rails if r[0] & 4)} of them bridges", flush=True)
 
 
+def catalog_entry(m):
+    """What the menu shows about a city, without loading its map."""
+    hs = np.frombuffer(base64.b64decode(m["heights"]), dtype="<u2")
+    edges = m["edges"]
+    return {"key": m["key"], "name": m["name"], "region": m["region"], "level": m.get("level"), "about": m.get("about", ""),
+            "w": m["w"], "h": m["h"], "cell": m["cell"], "minH": round(m["minH"]), "maxH": round(m["minH"] + float(hs.max()) * m["scale"]),
+            "buildings": len(m["buildings"]), "tracks": sum(1 for e in edges if e[3] & 8), "wires": sum(1 for e in edges if e[3] & 16),
+            "stations": sum(1 for s in m["stations"] if s.get("major")), "bytes": 0}
+
+
+def write_catalog():
+    """data/cities.js: the list of cities for the menu, so the page loads a city's (large) map only when it's played."""
+    d = os.path.join(ROOT, "data")
+    cat = {}
+    known = list(CITIES)
+    files = [f for f in os.listdir(d) if f.endswith(".js") and f != "cities.js"]
+    for fn in sorted(files, key=lambda f: (known.index(f[:-3]) if f[:-3] in known else len(known), f)):
+        path = os.path.join(d, fn)
+        with open(path, encoding="utf-8") as f:
+            t = f.read()
+        m = json.loads(t[t.index("] = ", t.index("CITY_MAPS[")) + 4:].rstrip().rstrip(";"))
+        e = catalog_entry(m)
+        e["bytes"] = os.path.getsize(path)
+        cat[m["key"]] = e
+    with open(os.path.join(d, "cities.js"), "w", encoding="utf-8") as f:
+        f.write("// written by tools/fetch_city.py: the cities in data/, for the menu (each city's map loads when it's played)\n")
+        f.write("window.CITIES = ")
+        json.dump(cat, f, ensure_ascii=False, indent=1)
+        f.write(";\n")
+    print(f"data/cities.js: {', '.join(cat)}", flush=True)
+
+
 def bake(key):
     C = CITIES[key]
     print(f"{key}: {C['name']}", flush=True)
@@ -1018,6 +1050,10 @@ if __name__ == "__main__":
     if args[:1] == ["--rails"]:          # python3 tools/fetch_city.py --rails [city ...]: only the railways again
         for k in (args[1:] or [c for c in CITIES if os.path.exists(os.path.join(ROOT, "data", c + ".js"))]):
             refresh_rails(k)
+        write_catalog()
+    elif args[:1] == ["--catalog"]:      # only rewrite data/cities.js
+        write_catalog()
     else:
         for k in (args or CITIES.keys()):
             bake(k)
+            write_catalog()

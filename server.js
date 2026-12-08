@@ -6,6 +6,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const zlib = require('zlib');
 
 const ROOT = __dirname;
 // keep the port the same between runs: the browser keeps its saves per address, port included
@@ -86,15 +87,33 @@ async function api(req, res, parts, url) {
   return send(res, 405, { error: 'method not allowed' });
 }
 
-function serveStatic(res, rel) {
+// text files go out gzipped when the browser takes that: a city's map shrinks to about a quarter, which matters on a phone
+const packed = new Map();         // path → { mtime, gz }
+function serveStatic(req, res, rel) {
   if (rel === '') rel = 'index.html';
   const full = path.resolve(ROOT, rel);
   if (!full.startsWith(ROOT + path.sep) || !PUBLIC.some((p) => rel === p || (p.endsWith('/') && rel.startsWith(p))))
     return send(res, 404, 'Not found', 'text/plain');
-  fs.readFile(full, (err, data) => {
-    if (err) return send(res, 404, 'Not found', 'text/plain');
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-    res.end(data);
+  fs.stat(full, (err, st) => {
+    if (err || !st.isFile()) return send(res, 404, 'Not found', 'text/plain');
+    const type = TYPES[path.extname(full)] || 'application/octet-stream';
+    const gzip = /^(text\/|application\/json|image\/svg)/.test(type) && st.size > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+    fs.readFile(full, (err2, data) => {
+      if (err2) return send(res, 404, 'Not found', 'text/plain');
+      const head = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'Vary': 'Accept-Encoding' };
+      if (!gzip) { res.writeHead(200, { ...head, 'Content-Length': data.length }); return res.end(req.method === 'HEAD' ? undefined : data); }
+      const c = packed.get(full);
+      const done = (gz) => {
+        res.writeHead(200, { ...head, 'Content-Encoding': 'gzip', 'Content-Length': gz.length });
+        res.end(req.method === 'HEAD' ? undefined : gz);
+      };
+      if (c && c.mtime === st.mtimeMs && c.size === st.size) return done(c.gz);
+      zlib.gzip(data, { level: 6 }, (err3, gz) => {
+        if (err3) { res.writeHead(200, { ...head, 'Content-Length': data.length }); return res.end(data); }
+        packed.set(full, { mtime: st.mtimeMs, size: st.size, gz });
+        done(gz);
+      });
+    });
   });
 }
 
@@ -112,7 +131,7 @@ const server = http.createServer((req, res) => {
     return send(res, 404, { error: 'not found' });
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed', 'text/plain');
-  serveStatic(res, parts.join('/'));
+  serveStatic(req, res, parts.join('/'));
 });
 
 // addresses other computers can use (not Docker / VM bridges)

@@ -35,6 +35,15 @@ h1 { font-size: 56px; margin: 0; letter-spacing: -1px; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .card-actions button { border: 1px solid rgba(255,255,255,.5); background: transparent; color: #fff; padding: 7px 14px; border-radius: 8px; }
 .card-actions button.primary { background: #fff; color: #1b2430; border-color: #fff; font-weight: 700; }
+.card.loading .card-actions { display: none; }
+.card-load { position: relative; display: block; margin-top: 12px; height: 34px; border-radius: 8px; overflow: hidden;
+  background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.4); }
+.card-load[hidden] { display: none; }
+.card-load i { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(255,255,255,.35); transition: width .15s; }
+.card-load b { position: relative; display: block; padding: 0 12px; line-height: 32px; font-size: 13px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-load.failed { height: auto; border-color: #ffb3b3; }
+.card-load.failed b { white-space: normal; line-height: 1.35; padding: 7px 12px; }
 .card.confirm [data-act="new"] { background: #ff4d4d; border-color: #ff4d4d; color: #fff; }
 .card-note { font-size: 12.5px; margin-top: 6px; padding: 6px 9px; border-radius: 8px; background: rgba(255,190,60,.25); }
 .foot { font-size: 12px; opacity: .6; margin-top: 28px; }
@@ -50,8 +59,8 @@ h1 { font-size: 56px; margin: 0; letter-spacing: -1px; }
 .cloud-id { font: 700 20px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .08em; user-select: all; }
 .cloud-status { font-size: 12.5px; opacity: .9; }
 .cloud-status code { background: rgba(0,0,0,.25); padding: 1px 5px; border-radius: 4px; }
-.cloud-row { display: flex; gap: 8px; margin: 0; }
-.cloud-row input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.5);
+.cloud-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.cloud-row input { flex: 1 1 180px; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.5);
   background: rgba(255,255,255,.9); color: #1b2430; font: 600 14px ui-monospace, Menlo, Consolas, monospace; }
 .cloud-btn { border: 1px solid rgba(255,255,255,.5); background: rgba(255,255,255,.12); color: #fff; padding: 7px 12px; border-radius: 8px; font-weight: 600; white-space: nowrap; }
 #cloud-result { width: 100%; color: #1b2430; }

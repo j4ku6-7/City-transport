@@ -22,8 +22,8 @@ const LEVELS = { Easy: { money: 800000, station: 3000 }, Hard: { money: 700000, 
   Test: { money: 1e9, station: 3000, unlimited: true } };
 // a copy of Košice to try things out in: the same city with money that never runs out, and no bankruptcy or
 // council taking the contract away (its own save, apart from the real game's)
-if (window.CITY_MAPS && CITY_MAPS.kosice) {
-  CITY_MAPS['kosice-test'] = { ...CITY_MAPS.kosice, key: 'kosice-test', base: 'kosice', name: 'Košice (test)', level: 'Test',
+if (window.CITIES && CITIES.kosice) {
+  CITIES['kosice-test'] = { ...CITIES.kosice, key: 'kosice-test', base: 'kosice', name: 'Košice (test)', level: 'Test',
     about: 'All of Košice with unlimited money and no bankruptcy: for trying out trams, track, lines and wires.' };
 }
 const WEATHER = {
@@ -690,7 +690,7 @@ const Save = {
     let d;
     try { d = JSON.parse(text); } catch { return { error: 'That file is not a City Transport save (it is not valid JSON).' }; }
     if (!d || d.format !== 'city-transport-save' || !d.save || !d.city) return { error: 'That file is not a City Transport save.' };
-    if (!window.CITY_MAPS[d.city]) return { error: `This save is for a city this version doesn't have (${d.city}).` };
+    if (!window.CITIES[d.city]) return { error: `This save is for a city this version doesn't have (${d.city}).` };
     return { data: d };
   },
   importData(d) {
@@ -779,7 +779,7 @@ const Cloud = {
     } catch { this.set('offline'); return out; }
     if (this.playing) return out;
     const cities = (doc && doc.cities) || {};
-    for (const k of Object.keys(window.CITY_MAPS)) {
+    for (const k of Object.keys(window.CITIES)) {
       const c = cities[k], m = Save.meta(k), local = Save.read(k), dirty = !!local && m.rev !== m.pushed;
       if (c && c.updatedAt !== m.syncedAt && !m.force) {
         if (!dirty) this.take(k, c);
@@ -789,7 +789,7 @@ const Cloud = {
         this.queue(k, true);
       }
     }
-    this.count = Object.keys(window.CITY_MAPS).filter((k) => cities[k] || Save.read(k)).length;
+    this.count = Object.keys(window.CITIES).filter((k) => cities[k] || Save.read(k)).length;
     this.lastSync = Date.now();
     this.set(Object.keys(out.conflicts).length ? 'conflict' : 'ok');
     return out;
@@ -842,7 +842,7 @@ const Cloud = {
     this.setId(id);
     this.blocked = {};
     const cities = (doc && doc.cities) || {};
-    for (const k of Object.keys(window.CITY_MAPS)) {
+    for (const k of Object.keys(window.CITIES)) {
       if (cities[k]) this.take(k, cities[k]);
       else if (Save.read(k)) { const m = Save.changed(k); m.syncedAt = null; m.force = true; Save.setMeta(k, m); this.queue(k, true); }
       else Save.setMeta(k, { rev: 0, pushed: 0, syncedAt: null, savedAt: null });

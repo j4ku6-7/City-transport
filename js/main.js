@@ -95,28 +95,23 @@ const App = {
   renderCities(conflicts) {
     const menu = $('#cities');
     menu.innerHTML = '';
-    for (const key of Object.keys(window.CITY_MAPS)) {
-      const m = window.CITY_MAPS[key];
+    for (const key of Object.keys(window.CITIES)) {
+      const m = window.CITIES[key];
       const save = Save.read(key), best = Save.best(key), other = conflicts[key];
       const b = document.createElement('div');
-      b.className = 'card';
-      const nb = m.buildings.length, tracks = m.edges.filter((e) => e[3] & 8).length, wires = m.edges.filter((e) => e[3] & 16).length;
-      const st = m.stations.filter((s) => s.major).length;
+      b.className = 'card'; b.dataset.key = key;
       b.innerHTML = `<span class="card-name">${m.name}${m.level ? ` <span class="card-level level-${m.level.toLowerCase()}">${m.level}</span>` : ''}</span>
         <span class="card-region">${m.region}</span>
         <span class="card-about">${m.about}</span>
-        <span class="card-meta">${((m.w * m.cell) / 1000).toFixed(1)} × ${((m.h * m.cell) / 1000).toFixed(1)} km · ${fmt(nb)} buildings · ${Math.round(m.minH)}–${Math.round(m.minH + 0)} m` +
-        `</span><span class="card-meta">${[tracks && '🚋 real tram tracks in the streets', wires && '🚎 trolleybus wires', st && `🚆 ${st} railway station${st > 1 ? 's' : ''}`].filter(Boolean).join(' · ') || 'no tracks or wires yet: build your own'}` +
+        <span class="card-meta">${((m.w * m.cell) / 1000).toFixed(1)} × ${((m.h * m.cell) / 1000).toFixed(1)} km · ${fmt(m.buildings)} buildings · ${m.minH}–${m.maxH} m` +
+        `</span><span class="card-meta">${[m.tracks && '🚋 real tram tracks in the streets', m.wires && '🚎 trolleybus wires', m.stations && `🚆 ${m.stations} railway station${m.stations > 1 ? 's' : ''}`].filter(Boolean).join(' · ') || 'no tracks or wires yet: build your own'}` +
         (best ? ` · best: ${best.days} days` : '') + `</span>` +
         (other ? `<span class="card-note">This city was also played on another computer. Pick which progress to keep; the other is replaced.</span>` : '') +
         `<span class="card-actions">` +
         (save ? `<button class="primary" data-act="continue">Continue · Day ${save.day} · ${money(save.money)}${other ? ' (this computer)' : ''}</button>` : '') +
         (other ? `<button class="primary" data-act="cloud">☁ Day ${other.save.day} · ${money(other.save.money)} (other computer)</button>` : '') +
-        `<button class="${save || other ? '' : 'primary'}" data-act="new">New game</button></span>`;
-      // real elevation range
-      const bin = atob(m.heights); let mx = 0;
-      for (let i = 0; i < bin.length; i += 2) { const v = bin.charCodeAt(i) | (bin.charCodeAt(i + 1) << 8); if (v > mx) mx = v; }
-      b.querySelector('.card-meta').innerHTML = b.querySelector('.card-meta').innerHTML.replace(/\d+–\d+ m$/, `${Math.round(m.minH)}–${Math.round(m.minH + mx * m.scale)} m`);
+        `<button class="${save || other ? '' : 'primary'}" data-act="new">New game</button></span>` +
+        `<span class="card-load" hidden><i></i><b></b></span>`;
       b.querySelector('[data-act="new"]').onclick = () => {
         if ((save || other) && !b.classList.contains('confirm')) {
           b.classList.add('confirm');
@@ -133,7 +128,7 @@ const App = {
 
   async syncCloud() {
     const r = await Cloud.sync();
-    if (!Cloud.playing) this.renderCities(r.conflicts);
+    if (!Cloud.playing && !this.loadingMap) this.renderCities(r.conflicts);     // (not while a map loads: the card shows its progress)
   },
 
   bindCloud() {
@@ -176,12 +171,12 @@ const App = {
       let doc;
       try { doc = await Cloud.fetchPlayer(other); } catch { box.innerHTML = `<p class="danger">Can't reach the save server at ${Cloud.server()}.</p>`; return; }
       if (!doc) { box.innerHTML = `<p class="danger">This server doesn't know ${Cloud.pretty(other)}. Check the ID, and that both computers use the same save server.</p>`; return; }
-      const list = Object.entries(doc.cities || {}).filter(([k]) => window.CITY_MAPS[k]);
+      const list = Object.entries(doc.cities || {}).filter(([k]) => window.CITIES[k]);
       if (!list.length) { box.innerHTML = `<p class="danger">${Cloud.pretty(other)} exists, but nothing is saved under it yet.</p>`; return; }
-      const here = Object.keys(window.CITY_MAPS).filter((k) => Save.read(k)), replaced = here.filter((k) => doc.cities[k]);
+      const here = Object.keys(window.CITIES).filter((k) => Save.read(k)), replaced = here.filter((k) => doc.cities[k]);
       box.innerHTML = `<p><b>${Cloud.pretty(other)}</b> has:</p>` +
-        list.map(([k, c]) => UI.row(window.CITY_MAPS[k].name, `Day ${c.save.day} · ${money(c.save.money)}`)).join('') +
-        (replaced.length ? `<p class="danger">This replaces the progress on this computer for ${replaced.map((k) => window.CITY_MAPS[k].name).join(', ')}.</p>` : '') +
+        list.map(([k, c]) => UI.row(window.CITIES[k].name, `Day ${c.save.day} · ${money(c.save.money)}`)).join('') +
+        (replaced.length ? `<p class="danger">This replaces the progress on this computer for ${replaced.map((k) => window.CITIES[k].name).join(', ')}.</p>` : '') +
         `<p class="dim">This computer then uses ${Cloud.pretty(other)}. Write down ${Cloud.pretty(Cloud.id())} first if you want to come back to it.</p>` +
         `<div class="btns"><button id="cloud-ok">Use ${Cloud.pretty(other)} here</button><button id="cloud-cancel" class="ghost">Cancel</button></div>`;
       $('#cloud-cancel').onclick = () => { box.hidden = true; };
@@ -221,7 +216,7 @@ const App = {
       const r = Save.parseFile(await f.text());
       box.hidden = false;
       if (r.error) { box.innerHTML = `<p class="danger">${r.error}</p>`; return; }
-      const d = r.data, s = d.save, name = window.CITY_MAPS[d.city].name, existing = Save.read(d.city);
+      const d = r.data, s = d.save, name = window.CITIES[d.city].name, existing = Save.read(d.city);
       box.innerHTML = `<p><b>${name}</b> · day ${s.day} · ${money(s.money)} · ${s.lines.length} lines, ${s.stops.length} stops</p>` +
         (existing ? `<p class="danger">This replaces your current ${name} save (day ${existing.day}, ${money(existing.money)}).</p>` : '') +
         `<div class="btns"><button id="import-ok">${existing ? 'Replace and load' : 'Load this save'}</button><button id="import-cancel" class="ghost">Cancel</button></div>`;
@@ -230,9 +225,77 @@ const App = {
     };
   },
 
+  // ---------- loading a city's map ----------
+  // The maps are big (Košice's is 18 MB), so the page doesn't load them up front: a phone would sit on a blank menu
+  // for a long time, or run out of memory. A city's map loads when it's played, with the progress on its card.
+  async fetchMap(src, show) {
+    window.CITY_MAPS = window.CITY_MAPS || {};
+    if (CITY_MAPS[src]) return;
+    const url = `data/${src}.js`;
+    if (location.protocol === 'file:') {          // opened as a file: no fetch, but a script tag works
+      await new Promise((ok, fail) => {
+        const el = document.createElement('script');
+        el.src = url; el.onload = ok; el.onerror = () => fail(new Error(`${url} is missing`));
+        document.head.appendChild(el);
+      });
+    } else {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(r.status === 404 ? `${url} is missing` : `the server answered ${r.status}`);
+      const total = (CITIES[src] && CITIES[src].bytes) || +r.headers.get('Content-Length') || 0;
+      let text = '';
+      if (r.body && r.body.getReader && window.TextDecoder) {
+        const rd = r.body.getReader(), dec = new TextDecoder();
+        let n = 0;
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          n += value.length; text += dec.decode(value, { stream: true });
+          show(n, total);
+        }
+        text += dec.decode();
+      } else text = await r.text();
+      // the file is `window.CITY_MAPS["key"] = {…};`: parsing it as JSON is quicker and lighter than running it
+      const a = text.indexOf('] = ', text.indexOf('CITY_MAPS[')), z = text.lastIndexOf(';');
+      if (a < 0 || z < a) throw new Error(`${url} isn't a city map`);
+      const m = JSON.parse(text.slice(a + 4, z));
+      text = '';
+      CITY_MAPS[m.key || src] = m;
+    }
+    if (!CITY_MAPS[src]) throw new Error(`${url} isn't a city map`);
+  },
+
+  async loadMap(key) {
+    const info = CITIES[key], src = info.base || key;
+    if (window.CITY_MAPS && CITY_MAPS[key]) return CITY_MAPS[key];
+    const card = $(`#cities .card[data-key="${key}"]`), bar = card && card.querySelector('.card-load');
+    const show = (n, total) => {
+      if (!bar) return;
+      bar.hidden = false; bar.classList.remove('failed');
+      bar.querySelector('i').style.width = total ? `${Math.min(100, (100 * n) / total).toFixed(1)}%` : '100%';
+      bar.querySelector('b').textContent = n < total ? `Loading the map… ${(n / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB` : 'Building the city…';
+    };
+    if (card) card.classList.add('loading');
+    show(0, info.bytes || 1);
+    try {
+      await this.fetchMap(src, show);
+    } catch (e) {
+      if (card) card.classList.remove('loading');
+      if (bar) { bar.hidden = false; bar.classList.add('failed'); bar.querySelector('i').style.width = '0'; bar.querySelector('b').textContent = `Couldn't load the map: ${e.message}. Try again in a moment.`; }
+      throw e;
+    }
+    show(1, 1);
+    // (let the page draw "Building the city…" before the work that takes a few seconds)
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+    if (info.base) CITY_MAPS[key] = { ...CITY_MAPS[src], key, base: src, name: info.name, level: info.level, about: info.about };
+    return CITY_MAPS[key];
+  },
+
   // ---------- starting a city ----------
-  start(key, save) {
-    const map = window.CITY_MAPS[key];
+  async start(key, save) {
+    if (this.loadingMap) return;
+    this.loadingMap = true;
+    let map;
+    try { map = await this.loadMap(key); } catch (e) { console.error(e); return; } finally { this.loadingMap = false; }
     Cloud.playing = key;
     $('#menu').hidden = true; $('#hud').hidden = false;
     Lod.reset();
@@ -1493,5 +1556,5 @@ const App = {
 addEventListener('DOMContentLoaded', () => {
   App.init();
   const again = new URLSearchParams(location.search).get('new');
-  if (again && window.CITY_MAPS[again]) { history.replaceState(null, '', location.pathname); App.start(again, null); }
+  if (again && window.CITIES[again]) { history.replaceState(null, '', location.pathname); App.start(again, null); }
 });
