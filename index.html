@@ -47,8 +47,8 @@
 <div id="hud" hidden>
   <header id="topbar">
     <span id="city-name"></span>
-    <span class="stat"><i>Money</i><b id="money"></b></span>
-    <span class="stat"><i>Time</i><b id="clock"></b></span>
+    <span class="stat key"><i>Money</i><b id="money"></b></span>
+    <span class="stat key"><i>Time</i><b id="clock"></b></span>
     <span class="stat"><i>Passengers today</i><b id="riders"></b></span>
     <span class="stat"><i>Waiting · on board</i><b id="waiting"></b></span>
     <span class="stat" title="Share of all trips in the city made by your buses and trams"><i>Transit share</i><b id="share"></b></span>
@@ -70,6 +70,9 @@
     <span id="save-state" class="save-state"></span>
     <button id="export-save" title="Download your progress as a file, to continue on another computer">💾 Save file</button>
     <button id="to-menu" title="Back to city selection">Menu</button>
+    <!-- (on a phone the bar shows only money, time and speed; the rest is behind ⋯) -->
+    <button id="speed-cycle" title="Faster: 1×, 2×, 4×">1×</button>
+    <button id="more-btn" aria-label="More" title="Everything else: stats, lines, map, plans, fare, saving">⋯</button>
   </header>
 
   <nav id="tools">

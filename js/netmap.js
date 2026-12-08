@@ -569,7 +569,7 @@ const NetMap = {
         const ls = L.lines.filter((l) => l.mode === m);
         return ls.length ? `<div class="nm-sec">${title}</div>` + ls.map((l) => `<div class="nm-row" data-line="${l.id}">${b(l)}<span>${esc(Net.stops.get(l.stops[0]).name)} – ${esc(Net.stops.get(l.stops[l.stops.length - 1]).name)}</span>${l.down ? `<span class="nm-down" title="Not running: ${esc(l.down)}">⚠ stopped</span>` : ''}</div>`).join('') : '';
       }).join('') + '<div class="dim small nm-hint">Point at a line to pick it out; click to keep it.</div>'
-      : '<div class="dim">No lines yet. Draw one with the <b>Line</b> tool (3), and it appears here.</div>';
+      : `<div class="dim">No lines yet. Draw one with the <b>Line</b> tool${App.touch ? '' : ' (3)'}, and it appears here.</div>`;
     for (const r of document.querySelectorAll('#nm-lines [data-line]')) r.classList.toggle('on', +r.dataset.line === this.pinned);
   },
 };

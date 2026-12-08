@@ -380,12 +380,14 @@ const App = {
     NetMap.init();
     this.bindRoutePanel();
     // the tools and side panels start below the top bar, however many rows it wraps to
-    const bar = $('#topbar'), place = () => document.documentElement.style.setProperty('--below-top', `${Math.round(bar.getBoundingClientRect().bottom + 8)}px`);
+    // (not while the phone's ⋯ has it open over everything)
+    const bar = $('#topbar'), place = () => { if (!bar.classList.contains('open')) document.documentElement.style.setProperty('--below-top', `${Math.round(bar.getBoundingClientRect().bottom + 8)}px`); };
     new ResizeObserver(place).observe(bar); place();
     new ResizeObserver(() => this.placeToasts()).observe($('#hintbar'));
     addEventListener('resize', () => this.placeToasts());
     this.bindStopPanel();
     this.bindFare();
+    this.bindPhone();
     this.buildLinePicker();
     $('#city-name').textContent = map.name;
     this.setTool('select');
@@ -571,6 +573,42 @@ const App = {
     if (this.speed !== '0') this.prevSpeed = this.speed;
     this.speed = s;
     for (const b of document.querySelectorAll('.speed button')) b.classList.toggle('active', b.dataset.speed === s);
+    $('#speed-cycle').textContent = { 0: '▶', real: 'Real', slow: 'Slow' }[s] || `${s}×`;
+  },
+
+  // ---------- small screens ----------
+  // A phone has room for the city and little else: the top bar keeps money, time and speed, with the rest behind
+  // ⋯, and only one panel is open along the bottom at a time.
+  bindPhone() {
+    const phone = matchMedia('(max-width: 760px)'), bar = $('#topbar');
+    // (no mouse: what's under the pointer shows only just after a touch, and the hints talk about tapping)
+    if (matchMedia('(hover: none) and (pointer: coarse)').matches) { this.touch = true; this.touchAt = -1e9; }
+    $('#more-btn').onclick = () => this.toggleMore();
+    for (const b of bar.querySelectorAll('button')) if (b.id !== 'more-btn') b.addEventListener('click', () => this.toggleMore(false));
+    $('#speed-cycle').onclick = () => {
+      const order = ['1', '2', '4'];
+      this.setSpeed(this.speed === '0' ? this.prevSpeed || '1' : order[(order.indexOf(this.speed) + 1) % order.length]);
+    };
+    const close = {
+      'line-panel': () => { $('#line-panel').hidden = true; this.panelLine = null; if (Render.lineGroup) Render.highlight(null); },
+      'stop-panel': () => { $('#stop-panel').hidden = true; this.panelStop = null; },
+      'lines-panel': () => this.toggleLinesPanel(false),
+      'plans-panel': () => this.togglePlansPanel(false),
+      'fare-panel': () => { $('#fare-panel').hidden = true; $('#fare-btn').classList.remove('active'); },
+    };
+    const mo = new MutationObserver((recs) => {
+      if (!phone.matches) return;
+      for (const r of recs) {
+        if (r.target.hidden) continue;
+        this.toggleMore(false);
+        for (const id in close) if (id !== r.target.id && !$('#' + id).hidden) close[id]();
+      }
+    });
+    for (const id in close) mo.observe($('#' + id), { attributes: true, attributeFilter: ['hidden'] });
+  },
+  toggleMore(on = !$('#topbar').classList.contains('open')) {
+    $('#topbar').classList.toggle('open', on);
+    $('#more-btn').textContent = on ? '✕' : '⋯';
   },
 
   toggleLines(on = !Render.showLines) {
@@ -758,11 +796,14 @@ const App = {
     el.style.top = Math.min(innerHeight - el.offsetHeight - 6, this.my + (this.touch ? -el.offsetHeight - 30 : 16)) + 'px';
   },
   // (phones: the messages just above whatever is along the bottom, so they don't cover the panels at the top)
+  // (and on a phone, where the hint sits at the top: what goes below it)
   placeToasts() {
-    const bar = $('#hintbar'), tools = $('#tools');
+    const bar = $('#hintbar'), tools = $('#tools'), root = document.documentElement.style;
     let top = tools.getBoundingClientRect().top;
     if (!bar.hidden) top = Math.min(top, bar.getBoundingClientRect().top);
-    document.documentElement.style.setProperty('--toast-bottom', `${Math.round(innerHeight - top + 8)}px`);
+    root.setProperty('--toast-bottom', `${Math.round(innerHeight - top + 8)}px`);
+    const tb = $('#topbar').classList.contains('open') ? null : $('#topbar').getBoundingClientRect().bottom;
+    if (tb != null) root.setProperty('--below-hint', `${Math.round((bar.hidden ? tb : Math.max(tb, bar.getBoundingClientRect().bottom)) + 6)}px`);
   },
   // the hints, said for a finger: tap, no keys, hold a line before dragging it
   touchText(h) {
@@ -852,7 +893,7 @@ const App = {
   // ---------- drawing a line ----------
   buildLinePicker() {
     const el = $('#line-types');
-    let html = '<b class="pk-title">Pick a vehicle, then click stops in order</b>';
+    let html = `<b class="pk-title">Pick a vehicle, then ${this.touch ? 'tap' : 'click'} stops in order</b>`;
     for (const mode of Object.keys(MODES)) {
       html += `<div class="pk-group">${MODES[mode].icon} ${MODES[mode].name}</div><p class="dim small">${MODES[mode].desc}</p>`;
       for (const [k, T] of Object.entries(VEHICLES)) {
@@ -1362,7 +1403,7 @@ const App = {
   refreshLinesPanel() {
     if ($('#lines-panel').hidden) return;
     const body = $('#lsp-body');
-    if (!Net.lines.length) { body.innerHTML = '<p class="small dim">No lines yet. Pick the Line tool (3) and click stops along the streets.</p>'; return; }
+    if (!Net.lines.length) { body.innerHTML = `<p class="small dim">No lines yet. Pick the Line tool${this.touch ? '' : ' (3)'} and ${this.touch ? 'tap' : 'click'} stops along the streets.</p>`; return; }
     body.innerHTML = Net.lines.map((l, i) => {
       const p = l.stats.revenue - l.stats.cost, load = l.stats.loadN ? l.stats.loadSum / l.stats.loadN : 0;
       return `<div class="line-row" data-i="${i}"><span class="badge" style="background:${l.color}">${esc(l.name)}</span>

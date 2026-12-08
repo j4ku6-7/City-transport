@@ -78,6 +78,7 @@ h1 { font-size: 56px; margin: 0; letter-spacing: -1px; }
 .speed button, #to-menu, #lines-btn, #fare-btn, #export-save { border: 0; background: #e8eef5; padding: 6px 10px; border-radius: 7px; }
 .speed button.active, #lines-btn.active, #fare-btn.active { background: #1f6feb; color: #fff; }
 .save-state { font-size: 12px; opacity: .7; white-space: nowrap; }
+#speed-cycle, #more-btn { display: none; }
 .save-state.warn { color: #b5530b; opacity: 1; font-weight: 600; }
 
 #tools { position: fixed; left: 10px; top: var(--below-top, 78px); display: grid; gap: 6px; width: 118px; max-height: calc(100vh - var(--below-top, 78px) - 12px); overflow-y: auto; }
@@ -270,15 +271,30 @@ b.plan, .plan { color: #2f7de1; }
 /* ---------- phones: the top bar scrolls sideways, the tools sit along the bottom, panels rise from above them ---------- */
 @media (max-width: 760px) {
   :root { --tools-h: calc(62px + env(safe-area-inset-bottom)); }
-  #topbar { top: 6px; left: 6px; right: 6px; flex-wrap: nowrap; overflow-x: auto; gap: 4px 12px; padding: 6px 10px; scrollbar-width: none; }
-  #topbar::-webkit-scrollbar { display: none; }
+  /* the top bar: money, time and speed; everything else opens with ⋯ */
+  #topbar { top: calc(6px + env(safe-area-inset-top)); left: 6px; right: 6px; flex-wrap: nowrap; gap: 4px 12px; padding: 5px 6px 5px 12px; }
+  #topbar:not(.open) > :not(.key):not(.speed):not(#speed-cycle):not(#more-btn) { display: none; }
+  #topbar:not(.open) .speed button:not([data-speed="0"]) { display: none; }
   #topbar > * { flex: none; }
-  #city-name { font-size: 14px; }
+  #city-name { font-size: 15px; }
   .stat i { font-size: 9.5px; }
-  .stat b { font-size: 13px; }
+  .stat b { font-size: 14px; }
   .stat.wide { min-width: 0; }
-  .speed { margin-left: 0; }
-  .speed button, #to-menu, #lines-btn, #fare-btn, #export-save, #map-btn, #plans-btn { padding: 7px 9px; }
+  .speed { margin-left: auto; }
+  .speed button, #to-menu, #lines-btn, #fare-btn, #export-save, #map-btn, #plans-btn { padding: 8px 10px; }
+  #speed-cycle, #more-btn { display: block; border: 0; border-radius: 7px; padding: 8px 0; min-width: 44px; font-weight: 700; background: #e8eef5; }
+  #more-btn { font-size: 18px; line-height: 1; padding: 6px 0 9px; }
+  #topbar.open { flex-wrap: wrap; align-items: stretch; gap: 10px 14px; padding: 12px; max-height: calc(100vh - 20px); overflow-y: auto; z-index: 6;
+    box-shadow: 0 0 0 100vmax rgba(10,16,24,.35), 0 6px 24px rgba(0,0,0,.25); }
+  #topbar.open #city-name { order: -2; flex: 1 1 calc(100% - 70px); margin: 0; align-self: center; }
+  #topbar.open #more-btn { order: -1; flex: none; margin-left: auto; }
+  #topbar.open .stat { flex: 1 1 calc(50% - 14px); }
+  #topbar.open .speed { flex: 1 1 100%; margin: 0; }
+  #topbar.open .speed button { flex: 1; }
+  #topbar.open #speed-cycle { display: none; }
+  #topbar.open > button:not(#more-btn) { flex: 1 1 calc(50% - 14px); padding: 10px; border: 0; border-radius: 8px; background: #e8eef5; color: inherit; }
+  #topbar.open > button.active { background: #1f6feb; color: #fff; }
+  #topbar.open .save-state { flex: 1 1 100%; }
 
   #tools { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: none; display: flex; gap: 5px; z-index: 3;
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
@@ -289,13 +305,27 @@ b.plan, .plan { color: #2f7de1; }
   #tools > .legend { display: none; }
   #tools > #demand-legend:not([hidden]) { display: grid; position: fixed; left: 6px; bottom: calc(var(--tools-h) + 8px); z-index: 3; }
 
-  #hintbar { bottom: calc(var(--tools-h) + 6px); width: 96vw; max-width: 96vw; max-height: 34vh; overflow-y: auto; padding: 7px 10px; font-size: 12.5px; }
-  .side-panel, #lines-panel { left: 6px; right: 6px; width: auto; top: auto; bottom: calc(var(--tools-h) + 6px); max-height: 52vh; }
-  #route-panel { top: var(--below-top, 60px); bottom: auto; max-height: 30vh; }
-  #toasts { left: 6px; right: 6px; width: auto; bottom: var(--toast-bottom, 140px); }
-  #topbar { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
-  #danger { top: var(--below-top, 60px); max-width: 94vw; }
+  /* what to do now: at the top, under the bar, so the bottom is free for the panels */
+  #hintbar { top: var(--below-top, 60px); bottom: auto; left: 6px; right: 6px; transform: none; width: auto; max-width: none; max-height: 22vh;
+    overflow-y: auto; padding: 6px 10px; gap: 6px 10px; font-size: 12.5px; line-height: 1.35; }
+  /* one panel along the bottom (the newest; the vehicle picker steps aside for any other) */
+  .side-panel, #lines-panel { left: 6px; right: 6px; width: auto; top: auto; bottom: calc(var(--tools-h) + 6px); max-height: 46vh; }
+  #hud:has(.side-panel:not(#line-types):not(#route-panel):not([hidden])) #line-types { display: none; }
+  #route-panel { top: var(--below-hint, 100px); bottom: auto; max-height: 28vh; }
+  /* messages: under the hint, one at a time */
+  #toasts { left: 6px; right: 6px; width: auto; top: var(--below-hint, 100px); bottom: auto; }
+  #toasts .toast:not(:last-child) { display: none; }
+  .toast { padding: 8px 12px; font-size: 12.5px; }
+  .toast.out { transform: translateY(-10px); }
+  #danger { top: var(--below-hint, 100px); max-width: 94vw; }
   #tooltip { max-width: 80vw; }
+  /* the vehicle picker: name and numbers only */
+  #line-types { max-height: 40vh; padding: 10px 12px; }
+  #line-types > p, #line-types .pk-desc { display: none; }
+  #line-types .pk-title { margin-bottom: 2px; font-size: 14px; }
+  #line-types .pk-group { margin: 8px 0 3px; }
+  #line-types .pick { padding: 6px 8px; margin-bottom: 4px; }
+  #line-types .pk-ico { grid-row: span 2; font-size: 18px; }
   h1 { font-size: 36px; }
 
   #nm-head { height: 48px; gap: 10px; padding: 0 56px 0 12px; }
