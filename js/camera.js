@@ -12,6 +12,8 @@ Object.assign(App, {
     const rayAt = (x, y) => {
       const r = el.getBoundingClientRect();
       v2.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+      // (from where the camera is now: several moves can come between two frames)
+      ctl.update(); c.updateMatrixWorld();
       ray.setFromCamera(v2, c);
       return ray.ray;
     };
@@ -97,7 +99,7 @@ Object.assign(App, {
       const p = [...fingers.values()];
       one = two = null;
       if (p.length === 1) one = { P: groundAt(p[0].x, p[0].y), x0: p[0].x, y0: p[0].y };
-      else if (p.length >= 2) two = { a: { ...p[0] }, b: { ...p[1] }, mode: null, ma: { x: 0, y: 0 }, mb: { x: 0, y: 0 }, d0: Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y) };
+      else if (p.length >= 2) two = { a: { ...p[0] }, b: { ...p[1] }, mode: null, d0: Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y) };
       this.cam.busy = p.length > 0;
     };
     el.addEventListener('pointerdown', (e) => {
@@ -116,8 +118,8 @@ Object.assign(App, {
       const p = [...fingers.values()], A = p[0], B = p[1], a = two.a, b = two.b;
       // what the gesture is: both fingers sliding up or down together tilts; anything else moves the map
       if (!two.mode) {
-        two.ma.x += A.x - a.x; two.ma.y += A.y - a.y; two.mb.x += B.x - b.x; two.mb.y += B.y - b.y;
-        const ma = two.ma, mb = two.mb;
+        // (a and b stay where the fingers came down until then: the first movement counts once it's known)
+        const ma = { x: A.x - a.x, y: A.y - a.y }, mb = { x: B.x - b.x, y: B.y - b.y };
         if (Math.hypot(ma.x, ma.y) + Math.hypot(mb.x, mb.y) > 14) {
           const together = ma.y * mb.y > 0 && Math.abs(ma.y) > 2 * Math.abs(ma.x) && Math.abs(mb.y) > 2 * Math.abs(mb.x);
           const pinch = Math.abs(Math.hypot(B.x - A.x, B.y - A.y) - two.d0);
@@ -128,17 +130,25 @@ Object.assign(App, {
       const m0 = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, m1 = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
       if (two.mode === 'tilt') tilt((-Math.PI * (m1.y - m0.y)) / h);
       else if (two.mode === 'map') {
-        const P = groundAt(m0.x, m0.y);
-        if (P) {
-          const d0 = Math.hypot(b.x - a.x, b.y - a.y), d1 = Math.hypot(B.x - A.x, B.y - A.y);
-          if (d0 > 10 && d1 > 10) zoomAbout(P, d0 / d1);
-          let da = Math.atan2(B.y - A.y, B.x - A.x) - Math.atan2(b.y - a.y, b.x - a.x);
-          da = Math.atan2(Math.sin(da), Math.cos(da));
-          turn(P, da);
-          keepUnder(P, m1.x, m1.y);
+        // the two spots of ground the fingers came down on stay under them: the view zooms, turns and moves so
+        // that they do (worked out on the ground, which in a tilted view isn't in step with the screen)
+        if (!two.Pa) { two.Pa = groundAt(a.x, a.y); two.Pb = groundAt(b.x, b.y); }
+        const Pa = two.Pa, Pb = two.Pb;
+        if (Pa && Pb) {
+          const y = (Pa.y + Pb.y) / 2, want = Math.hypot(Pb.x - Pa.x, Pb.z - Pa.z), M = { x: (Pa.x + Pb.x) / 2, y, z: (Pa.z + Pb.z) / 2 };
+          for (let it = 0; it < 3; it++) {
+            const Ga = planeHit(rayAt(A.x, A.y), y), Gb = planeHit(rayAt(B.x, B.y), y), Gm = planeHit(rayAt(m1.x, m1.y), y);
+            if (!Ga || !Gb || !Gm) break;
+            const now = Math.hypot(Gb.x - Ga.x, Gb.z - Ga.z);
+            if (now > 1 && want > 1) zoomAbout(Gm, want / now);
+            let da = Math.atan2(Gb.z - Ga.z, Gb.x - Ga.x) - Math.atan2(Pb.z - Pa.z, Pb.x - Pa.x);
+            da = Math.atan2(Math.sin(da), Math.cos(da));
+            turn(Gm, da);
+            keepUnder(M, m1.x, m1.y);
+          }
         }
       }
-      two.a = { x: A.x, y: A.y }; two.b = { x: B.x, y: B.y };
+      if (two.mode === 'tilt') { two.a = { x: A.x, y: A.y }; two.b = { x: B.x, y: B.y }; }      // (the map's spots stay those it came down on)
     });
     const lift = (e) => {
       if (e.pointerType !== 'touch' || !fingers.has(e.pointerId)) return;
