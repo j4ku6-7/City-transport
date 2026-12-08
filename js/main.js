@@ -293,6 +293,8 @@ const App = {
   // ---------- starting a city ----------
   async start(key, save) {
     if (this.loadingMap) return;
+    // a phone goes full screen for the game (asked now, while the tap that started it still counts as one)
+    if (matchMedia('(hover: none) and (pointer: coarse)').matches) this.fullscreen(true);
     this.loadingMap = true;
     let map;
     try { map = await this.loadMap(key); } catch (e) { console.error(e); return; } finally { this.loadingMap = false; }
@@ -498,6 +500,7 @@ const App = {
       else if (k === 'r') this.toggleLines();
       else if (k === 'p') this.toggleDemand();
       else if (k === 'c') this.toggleTraffic();
+      else if (k === 'f') this.fullscreen();
       else if (k === 'l') this.setPlanMode();
       else if (k === 'enter' && this.draft) this.finishLine();
       else if (k === 'enter' && this.tdraft) this.finishTrack();
@@ -512,6 +515,7 @@ const App = {
     $('#toggle-demand').onclick = () => this.toggleDemand();
     $('#toggle-traffic').onclick = () => this.toggleTraffic();
     $('#finish-line').onclick = () => (this.tdraft ? this.finishTrack() : this.finishLine());
+    $('#pick-vehicle').onclick = () => { this.pickerShut = false; this.showPicker(); this.hint(); };
     $('#undo-step').onclick = () => (this.tdraft ? this.undoTrack() : this.undoStop());
     $('#cancel-draft').onclick = () => (this.tdraft ? this.cancelTrack() : this.cancelDraft());
     $('#lines-btn').onclick = () => this.toggleLinesPanel();
@@ -528,9 +532,10 @@ const App = {
     if (this.tdraft && t !== this.tdraft.kind) this.cancelTrack();
     if (this.pe && t !== 'poles') { this.closePoles(false); UI.toast('Pole changes cancelled.'); }
     this.moving = null;
+    if (t === 'line') this.pickerShut = false;          // (tapping Line again brings the vehicle picker back)
     this.tool = t;
     for (const b of document.querySelectorAll('#tools [data-tool]')) b.classList.toggle('active', b.dataset.tool === t);
-    $('#line-types').hidden = t !== 'line' || !!this.draft;
+    this.showPicker();
     if (t !== 'select') this.closePanels();
     this.clearHover();
     this.hint();
@@ -584,6 +589,15 @@ const App = {
     // (no mouse: what's under the pointer shows only just after a touch, and the hints talk about tapping)
     if (matchMedia('(hover: none) and (pointer: coarse)').matches) { this.touch = true; this.touchAt = -1e9; }
     $('#more-btn').onclick = () => this.toggleMore();
+    const fsBtn = $('#fullscreen-btn'), app = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone;
+    fsBtn.hidden = !!app;                         // (opened from the home screen: full screen already)
+    fsBtn.onclick = () => {
+      if (!this.fullscreen()) UI.toast(/iPhone|iPod/.test(navigator.userAgent)
+        ? 'An iPhone can\'t show a web page full screen. Tap <b>Share</b> → <b>Add to Home Screen</b> and open City Transport from there: it runs full screen, like an app.'
+        : 'This browser can\'t go full screen. Add the page to your home screen and open it from there.');
+    };
+    const fsLabel = () => { fsBtn.textContent = document.fullscreenElement || document.webkitFullscreenElement ? '⛶ Leave full screen' : '⛶ Full screen'; };
+    document.addEventListener('fullscreenchange', fsLabel); document.addEventListener('webkitfullscreenchange', fsLabel);
     for (const b of bar.querySelectorAll('button')) if (b.id !== 'more-btn') b.addEventListener('click', () => this.toggleMore(false));
     $('#speed-cycle').onclick = () => {
       const order = ['1', '2', '4'];
@@ -605,6 +619,18 @@ const App = {
       }
     });
     for (const id in close) mo.observe($('#' + id), { attributes: true, attributeFilter: ['hidden'] });
+  },
+  // full screen: the browser's own where it has one; an iPhone has none for pages, only for an app on the home screen
+  fullscreen(on = !(document.fullscreenElement || document.webkitFullscreenElement)) {
+    const d = document, el = d.documentElement;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen, exit = d.exitFullscreen || d.webkitExitFullscreen;
+    if (on && !req) return false;
+    try {
+      const p = on ? !(d.fullscreenElement || d.webkitFullscreenElement) && req.call(el, { navigationUI: 'hide' })
+        : (d.fullscreenElement || d.webkitFullscreenElement) && exit.call(d);
+      if (p && p.catch) p.catch(() => {});
+    } catch { /* (not allowed without a tap, or not here) */ }
+    return true;
   },
   toggleMore(on = !$('#topbar').classList.contains('open')) {
     $('#topbar').classList.toggle('open', on);
@@ -905,9 +931,12 @@ const App = {
     }
     html += `<p class="dim small">New stops ${money(STOP_COST)} · tram platforms ${money(PLATFORM_COST)} · overhead wire ${money(WIRE_COST)}/m plus its supports (from ${money(MOUNTS.wall.cost)} each, laid out for you; change them with ⊥ Poles). Trolleybuses and trams both need overhead wire. Trams run only on track: the real tracks in the streets, or track you lay first with 🛤 Track (4).</p>`;
     el.innerHTML = html;
-    for (const b of el.querySelectorAll('.pick')) b.onclick = () => { this.model = b.dataset.model; this.markPicker(); this.hint(); };
+    // (on a phone the picker goes once a vehicle is chosen, to leave the screen to the city; ↺ in the hint brings it back)
+    for (const b of el.querySelectorAll('.pick')) b.onclick = () => { this.model = b.dataset.model; this.markPicker(); if (this.phone()) { this.pickerShut = true; this.showPicker(); } this.hint(); };
     this.markPicker();
   },
+  phone() { return matchMedia('(max-width: 760px)').matches; },
+  showPicker() { $('#line-types').hidden = this.tool !== 'line' || !!this.draft || (!!this.pickerShut && this.phone()); },
   markPicker() { for (const b of document.querySelectorAll('#line-types .pick')) b.classList.toggle('active', b.dataset.model === this.model); },
 
   addDraftStop(h) {
@@ -1104,7 +1133,7 @@ const App = {
     this.draft = null;
     this.clearPreview();
     this.drawRoutePanel();
-    $('#line-types').hidden = this.tool !== 'line';
+    this.showPicker();
     this.hint();
   },
   replan() {
@@ -1236,6 +1265,7 @@ const App = {
     let h = null;
     const d = this.draft;
     $('#finish-line').hidden = $('#cancel-draft').hidden = !d && !this.tdraft;
+    $('#pick-vehicle').hidden = !(this.tool === 'line' && !d && this.pickerShut && this.phone());
     $('#undo-step').hidden = !(d && !d.edit && d.refs.length) && !(this.tdraft && this.tdraft.pts && this.tdraft.pts.length);
     $('#finish-line').textContent = this.tdraft ? (this.planMode ? `Plan ${this.tdraft.kind} ⏎` : this.tdraft.kind === 'wire' ? 'String wire ⏎' : 'Lay track ⏎') : d && d.edit ? 'Save line ⏎' : d && d.planned ? 'Plan line ⏎' : 'Finish line ⏎';
     if (this.tool === 'track' || this.tool === 'wire') h = this.trackHint();

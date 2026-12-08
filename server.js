@@ -16,9 +16,10 @@ const SAVES = path.resolve(process.env.SAVES_DIR || path.join(ROOT, 'saves'));
 const MAX_BODY = 32 * 1024 * 1024;
 const ID_RE = /^[0-9A-HJKMNP-TV-Z]{10}$/;     // Crockford base32, 10 characters
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+  '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json' };
 // only the game itself is served, never the saves folder or tools
-const PUBLIC = ['index.html', 'css/', 'js/', 'vendor/', 'data/'];
+const PUBLIC = ['index.html', 'manifest.webmanifest', 'css/', 'js/', 'vendor/', 'data/', 'icons/'];
 
 fs.mkdirSync(SAVES, { recursive: true });
 
@@ -97,7 +98,7 @@ function serveStatic(req, res, rel) {
   fs.stat(full, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, 'Not found', 'text/plain');
     const type = TYPES[path.extname(full)] || 'application/octet-stream';
-    const gzip = /^(text\/|application\/json|image\/svg)/.test(type) && st.size > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+    const gzip = /^(text\/|application\/(json|manifest)|image\/svg)/.test(type) && st.size > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
     fs.readFile(full, (err2, data) => {
       if (err2) return send(res, 404, 'Not found', 'text/plain');
       const head = { 'Content-Type': type, 'Cache-Control': 'no-cache', 'Vary': 'Accept-Encoding' };
