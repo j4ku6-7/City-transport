@@ -33,7 +33,7 @@ const out = vm.runInContext(`(() => {
   const spot = (x, z, mode) => { const ne = City.nearestEdge(x, z, 400, (e) => mode === 'tram' ? e.mainTram && Net.has.track(e) : e.mainRoad); if (ne) { x = ne.x; z = ne.z; } const s = Net.stopSpot(x, z, mode); return s.ok ? s : (s.stop || null); };
   const mk = (mode, model, ax, az, bx, bz, n) => {
     // route between the two ends first (trams: lay the track along it), then a stop about every 400 m along the way
-    const end = (x, z) => { const ne = City.nearestEdge(x, z, 400, (e) => mode === 'tram' ? e.mainTram : e.mainRoad); return ne && { e: ne.e, s: ne.s, x: ne.x, z: ne.z }; };
+    const end = (x, z) => { const ok = (e) => mode === 'tram' ? e.mainTram : e.mainRoad, ne = City.nearestEdge(x, z, 400, ok) || City.nearestEdge(x, z, 1500, ok); return ne && { e: ne.e, s: ne.s, x: ne.x, z: ne.z }; };
     const ea = end(ax, az), eb = end(bx, bz);
     if (!ea || !eb) { console.log('  no street at the ends'); return null; }
     const r = City.route(mode, ea, eb, Net.has);
