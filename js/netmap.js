@@ -4,14 +4,15 @@
 // are one place. The vehicles on it are where they are now.
 const NetMap = {
   U: 64,                 // about how far apart neighbouring stops are drawn (map units; 1 unit = 1 px at zoom 1)
-  W: 6,                  // a line's width
-  FONT: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+  W: 4.2,                // a line's width
+  FONT: '"Roboto Condensed", "Arial Narrow", "Noto Sans", system-ui, sans-serif',
   open: false, ver: -1, L: null, view: null, dirty: true, focus: null, hot: null,
 
   init() {
     this.el = $('#netmap'); this.cv = $('#nm-canvas'); this.ctx = this.cv.getContext('2d');
     this.layer = document.createElement('canvas');
     this.measure = document.createElement('canvas').getContext('2d');
+    this.measure.fontStretch = 'condensed';
     $('#map-btn').onclick = () => this.toggle();
     $('#nm-close').onclick = () => this.toggle(false);
     $('#nm-fit').onclick = () => this.fit();
@@ -170,7 +171,7 @@ const NetMap = {
       e.lines.sort((p, q) => rank.get(p.id) - rank.get(q.id));
       const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, len = Math.hypot(dx, dy) || 1;
       e.ux = dx / len; e.uy = dy / len; e.nx = -e.uy; e.ny = e.ux; e.len = len;
-      e.off = new Map(e.lines.map((l, i) => [l.id, (i - (e.lines.length - 1) / 2) * W * 1.15]));
+      e.off = new Map(e.lines.map((l, i) => [l.id, (i - (e.lines.length - 1) / 2) * W * 1.3]));
     }
     // a line's way through places, beside the other lines: corner points where the offset stretches meet
     const offPath = (l, ns) => {
@@ -220,28 +221,21 @@ const NetMap = {
       L.draw.set(l.id, { l, dirs, extra, arrows });
     }
 
-    // stop markers: a white bar across the lines where they go straight through, a ring round them where they meet
-    for (const n of nodes) {
-      const inc = E.filter((e) => e.a === n || e.b === n);
-      let lo = 0, hi = 0, r = 0;
-      for (const e of inc) for (const o of e.off.values()) { lo = Math.min(lo, o); hi = Math.max(hi, o); r = Math.max(r, Math.abs(o)); }
-      const main = inc.reduce((m, e) => (!m || e.lines.length > m.lines.length ? e : m), null);
-      const straight = main && inc.every((e) => Math.abs(e.ux * main.uy - e.uy * main.ux) < 0.25);
-      // (a bend the same lines all go round is drawn as straight through, the bar across the bend)
-      const bend = inc.length === 2 && inc[0].lines.length === inc[1].lines.length && inc[0].lines.every((l) => inc[1].lines.includes(l));
-      if ((straight || bend) && n.lines.length) {
-        // (the offsets are along each stretch's own normal: one going the other way has them mirrored)
-        let a = Infinity, b = -Infinity, nx = 0, ny = 0;
-        for (const e of inc) {
-          const s = e.nx * main.nx + e.ny * main.ny > 0 ? 1 : -1;
-          nx += e.nx * s; ny += e.ny * s;
-          for (const o of e.off.values()) { a = Math.min(a, o * s); b = Math.max(b, o * s); }
-        }
-        const m = Math.hypot(nx, ny) || 1, f = straight ? 1 : 1 / Math.max(0.5, m / inc.length);
-        n.mk = { bar: true, nx: nx / m, ny: ny / m, a: a * f - W * 0.85, b: b * f + W * 0.85, t: W * 1.35 };
-      } else n.mk = { bar: false, r: Math.max(r + W * 0.9, W * 1.15) };
-      n.ext = n.mk.bar ? Math.max(-n.mk.a, n.mk.b) : n.mk.r;
-      void lo; void hi;
+    // stops: a little white square on each line that stops there, as on the printed maps
+    const T = W * 1.3;
+    for (const n of nodes) { n.ticks = []; n.ext = T; }
+    for (const l of lines) {
+      const D = L.draw.get(l.id);
+      paths.get(l.id).forEach((p, di) => {
+        const q = D.dirs[di];
+        if (!q) return;
+        p.nodes.forEach((n, i) => {
+          const [x, y] = q.pts[q.idx[i]], j = Math.min(q.idx[i], q.pts.length - 2);
+          if (n.ticks.some((t) => t.l === l && Math.hypot(t.x - x, t.y - y) < W)) return;
+          n.ticks.push({ l, x, y, a: Math.atan2(q.pts[j + 1][1] - q.pts[j][1], q.pts[j + 1][0] - q.pts[j][0]) });
+          n.ext = Math.max(n.ext, Math.hypot(x - n.x, y - n.y) + T * 0.75);
+        });
+      });
     }
 
     // line numbers: at each end, past the terminus, and on the longest stretch of each line
@@ -292,8 +286,20 @@ const NetMap = {
     const order = [...nodes].sort((a, b) => b.end - a.end || b.lines.length - a.lines.length || a.i - b.i);
     for (const n of order) {
       if (!n.name) continue;
-      const big = n.end || n.lines.length >= 3, size = big ? 11 : 9.5, weight = big ? 700 : 500;
-      const w = this.textW(n.name, size, weight), h = size * 1.15, g = n.ext + 3;
+      // main stops and termini in capitals, with the numbers of the lines stopping there underneath (busy ones)
+      const big = n.end || n.lines.length >= 3, size = big ? 10.5 : 9, weight = big ? 700 : 500, text = big ? n.name.toUpperCase() : n.name;
+      const tw = this.textW(text, size, weight), th = size * 1.15, g = n.ext + 2.5;
+      const rows = [];
+      if (n.lines.length >= 3) {
+        let row = [], rw = 0;
+        for (const l of [...n.lines].sort((p, q) => rank.get(p.id) - rank.get(q.id))) {
+          const bw2 = Math.max(10, this.textW(l.name, 7.5, 800) + 4);
+          if (row.length === 6) { rows.push({ row, w: rw - 1.5 }); row = []; rw = 0; }
+          row.push({ l, dx: rw, w: bw2 }); rw += bw2 + 1.5;
+        }
+        if (row.length) rows.push({ row, w: rw - 1.5 });
+      }
+      const w = Math.max(tw, ...rows.map((r) => r.w)), h = th + rows.length * 11.5;
       const main = E.filter((e) => e.a === n || e.b === n).sort((p, q) => q.lines.length - p.lines.length)[0];
       const horiz = main && Math.abs(main.ux) > 0.92, vert = main && Math.abs(main.uy) > 0.92;
       const C = {
@@ -310,14 +316,14 @@ const NetMap = {
       });
       if (!big && best.o > w * h * 0.35) continue;
       rects.push(best.r);
-      L.labels.push({ n, text: n.name, x: best.x, y: best.y + h * 0.82, size, weight, r: best.r });
+      L.labels.push({ n, text, x: best.x, y: best.y + th * 0.82, size, weight, r: best.r, rows: rows.map((r, i) => ({ ...r, y: best.y + th + 1 + i * 11.5 })) });
     }
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const r of rects) { x0 = Math.min(x0, r[0]); y0 = Math.min(y0, r[1]); x1 = Math.max(x1, r[2]); y1 = Math.max(y1, r[3]); }
     L.bbox = isFinite(x0) ? [x0, y0, x1, y1] : [0, 0, 1, 1];
     return L;
   },
-  textW(s, size, weight) { this.measure.font = `${weight} ${size}px ${this.FONT}`; return this.measure.measureText(s).width; },
+  textW(s, size, weight) { this.measure.font = `${weight} ${size}px ${this.FONT}`; this.measure.fontStretch = 'condensed'; return this.measure.measureText(s).width; },
 
   // ---------- the view ----------
   fit() {
@@ -372,24 +378,17 @@ const NetMap = {
       }
     }
     c.globalAlpha = 1;
-    // stops
+    // stops: a white square on each line stopping there (bolder at the ends of lines)
+    const T = W * 1.3;
     for (const n of L.nodes) {
-      const m = n.mk, dim = this.focus != null && !n.lines.some((l) => l.id === this.focus);
-      c.globalAlpha = dim ? 0.3 : 1;
-      c.fillStyle = '#fff'; c.strokeStyle = '#1b2430'; c.lineWidth = n.end ? 1.9 : 1.2;
-      c.beginPath();
-      if (m.bar) {
-        const t = m.t / 2, tx = -m.ny, ty = m.nx;
-        const p = (s, u) => [n.x + m.nx * s + tx * u, n.y + m.ny * s + ty * u];
-        c.moveTo(...p(m.a + t, -t)); c.lineTo(...p(m.b - t, -t));
-        c.arc(...p(m.b - t, 0), t, Math.atan2(-ty, -tx), Math.atan2(ty, tx));
-        c.lineTo(...p(m.a + t, t));
-        c.arc(...p(m.a + t, 0), t, Math.atan2(ty, tx), Math.atan2(-ty, -tx));
-        c.closePath();
-      } else c.arc(n.x, n.y, m.r, 0, Math.PI * 2);
-      c.fill(); c.stroke();
+      c.lineWidth = n.end ? 1.3 : 0.9; c.strokeStyle = '#1b2430'; c.fillStyle = '#fff';
+      for (const t of n.ticks) {
+        c.globalAlpha = alpha(t.l) < 1 ? 0.3 : 1;
+        c.save(); c.translate(t.x, t.y); c.rotate(t.a);
+        c.beginPath(); c.rect(-T / 2, -T / 2, T, T); c.fill(); c.stroke();
+        c.restore();
+      }
     }
-    c.globalAlpha = 1;
     // line numbers
     for (const b of L.badges) { c.globalAlpha = alpha(b.l); this.badge(c, b.l, b.x, b.y, b.w, b.h, b.on); }
     c.globalAlpha = 1;
@@ -400,9 +399,10 @@ const NetMap = {
         if (v.k * t.size < 4.5) continue;
         const dim = this.focus != null && !t.n.lines.some((l) => l.id === this.focus);
         c.globalAlpha = dim ? 0.3 : 1;
-        c.font = `${t.weight} ${t.size}px ${this.FONT}`;
+        c.font = `${t.weight} ${t.size}px ${this.FONT}`; c.fontStretch = 'condensed';
         c.strokeStyle = 'rgba(255,255,255,.9)'; c.lineWidth = 2.6; c.strokeText(t.text, t.x, t.y);
         c.fillStyle = '#1b2430'; c.fillText(t.text, t.x, t.y);
+        for (const r of t.rows) for (const b of r.row) this.badge(c, b.l, t.x + b.dx + b.w / 2, r.y + 5, b.w, 10, false, 7.5);
       }
       c.globalAlpha = 1;
     }
@@ -415,20 +415,22 @@ const NetMap = {
       const l1 = Math.hypot(bx - ax, by - ay), l2 = Math.hypot(cx - bx, cy - by);
       if (l1 < 0.01 || l2 < 0.01) continue;
       const cos = ((bx - ax) * (cx - bx) + (by - ay) * (cy - by)) / (l1 * l2), turn = Math.acos(clamp(cos, -1, 1));
-      const rr = Math.min(r, (Math.min(l1, l2) * 0.48) / Math.max(Math.tan(turn / 2), 1e-3));
+      // (no rounder than keeps the line within a little of the corner: the stops are there)
+      const dev = 1 / Math.max(Math.cos(turn / 2), 0.05) - 1;
+      const rr = Math.min(r, this.W * 0.5 / Math.max(dev, 1e-3), (Math.min(l1, l2) * 0.48) / Math.max(Math.tan(turn / 2), 1e-3));
       if (turn > 0.02 && rr > 0.3) c.arcTo(bx, by, cx, cy, rr); else c.lineTo(bx, by);
     }
     const z = pts[pts.length - 1]; c.lineTo(z[0], z[1]);
   },
   // a line's number: trams in a circle, trolleybuses and buses in a rounded square (trolleybuses with a white inner edge)
-  badge(c, l, x, y, w, h, on) {
+  badge(c, l, x, y, w, h, on, fs = 10) {
     c.fillStyle = l.color; c.strokeStyle = '#fff'; c.lineWidth = on ? 1.6 : 0;
     c.beginPath();
     if (l.mode === 'tram' && w <= h + 1) c.arc(x, y, h / 2 + 0.5, 0, Math.PI * 2);
     else this.rrect(c, x - w / 2, y - h / 2, w, h, l.mode === 'tram' ? h / 2 : 3);
     c.fill(); if (on) c.stroke();
     if (l.mode === 'trolley') { c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = 1; c.beginPath(); this.rrect(c, x - w / 2 + 1.8, y - h / 2 + 1.8, w - 3.6, h - 3.6, 2); c.stroke(); }
-    c.fillStyle = '#fff'; c.font = `800 10px ${this.FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillStyle = '#fff'; c.font = `800 ${fs}px ${this.FONT}`; c.fontStretch = 'condensed'; c.textAlign = 'center'; c.textBaseline = 'middle';
     c.fillText(l.name, x, y + 0.5);
     c.textAlign = 'left'; c.textBaseline = 'alphabetic';
   },
