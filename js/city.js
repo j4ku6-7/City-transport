@@ -1029,10 +1029,8 @@ const City = {
     for (const [, ...rings] of m.water) poly(rings, '#7ea9c9');
     // railways
     // (not those up on bridges: the ground under them is what they cross)
-    for (const [fl, f] of m.rails) if (!(fl & 4)) { g.strokeStyle = '#9b958c'; g.lineWidth = fl & 1 ? 2.5 : 4; line(f); }
-    g.setLineDash([1.2, 2.6]);
-    for (const [fl, f] of m.rails) if (!(fl & 4)) { g.strokeStyle = '#5f5a55'; g.lineWidth = fl & 1 ? 2 : 3.2; line(f); }
-    g.setLineDash([]);
+    // (the bed: the tracks themselves are built on it, see buildRoads)
+    for (const [fl, f] of m.rails) if (!(fl & 4)) { g.strokeStyle = '#8f8880'; g.lineWidth = fl & 1 ? 3 : 4; line(f); }
     // building shadows (soft, offset away from the sun)
     g.fillStyle = 'rgba(70,60,50,0.16)';
     for (const b of m.buildings) {
@@ -1495,6 +1493,32 @@ const City = {
       bridge(pts, 2.4, 0.3, [!nl, !nr], span);
       flatStrip(pts, span[0], span[1], 0.3, BALLAST);
       for (const o of [-0.75, 0.68]) flatStrip(pts, o, o + 0.07, 0.45, STEEL);
+    }
+    // railways on the ground: the ballast bed, the sleepers in it (as one darker band: a sleeper every 60 cm would be
+    // too many pieces) and the two rails on top, standard gauge, laid on the ground point by point
+    const BED = 0xa59d92, SLEEPERS = 0x7a6e62, RAIL = 0xc4c2be;
+    for (const [fl, f] of this.map.rails || []) {
+      if (fl & 4 || f.length < 4) continue;
+      const P = [];             // a point every 3 m or less
+      for (let i = 0; i < f.length; i += 2) {
+        const x = f[i] / 10, z = f[i + 1] / 10, q = P[P.length - 1];
+        if (q) { const n = Math.ceil(Math.hypot(x - q.x, z - q.z) / 3); for (let k = 1; k < n; k++) P.push({ x: lerp(q.x, x, k / n), z: lerp(q.z, z, k / n) }); }
+        P.push({ x, z });
+      }
+      // in pieces of ~120 m, each in the tile it lies in (so far tiles can leave it out)
+      for (let i0 = 0; i0 < P.length - 1;) {
+        let i1 = i0, L = 0;
+        while (i1 < P.length - 1 && L < 120) { L += Math.hypot(P[i1 + 1].x - P[i1].x, P[i1 + 1].z - P[i1].z); i1++; }
+        const run = P.slice(i0, i1 + 1).filter((p) => Terrain.inside(p.x, p.z)).map((p) => ({ x: p.x, z: p.z, y: gy(p.x, p.z), g: true }));
+        i0 = i1;
+        if (run.length < 2) continue;
+        const mid = run[run.length >> 1];
+        useTile(mid.x, mid.z); B = RANKS[0];
+        const side = fl & 1, bw = side ? 1.4 : 1.7;
+        flatStrip(run, -bw, bw, 0.22, BED);
+        flatStrip(run, -1.15, 1.15, 0.3, SLEEPERS);
+        for (const o of [-0.8, 0.71]) flatStrip(run, o, o + 0.09, 0.42, RAIL);
+      }
     }
     // the junction surfaces
     for (const j of junctions) {
