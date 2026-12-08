@@ -12,7 +12,7 @@ ctx.window = ctx; ctx.globalThis = ctx;
 vm.createContext(ctx);
 const load = (f) => vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
 load(`data/${city}.js`);
-for (const f of ['js/util.js', 'js/terrain.js', 'js/city.js', 'js/overhead.js', 'js/transit.js', 'js/game.js']) load(f);
+for (const f of ['js/util.js', 'js/terrain.js', 'js/city.js', 'js/signals.js', 'js/overhead.js', 'js/transit.js', 'js/game.js']) load(f);
 vm.runInContext(`
   var Render = { removeVehicle() {}, recolor() {} };
   var UI = { toast(m) { if (globalThis.VERBOSE) console.log('  toast:', m.replace(/<[^>]+>/g, '')); } };

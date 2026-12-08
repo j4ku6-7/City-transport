@@ -50,14 +50,15 @@ const City = {
     }
     // every street graded smooth, and the ground shaped to it
     this.grade();
-    // traffic lights where a main road meets other streets
-    for (const n of this.nodes) n.signal = n.adj.length >= 3 && n.adj.some((j) => j.e.cls <= 4) && !n.adj.every((j) => j.e.cls === TRAMWAY);
     this.indexEdges();
     this.shapeBridges();
     this.indexEdges();
     this.markMain();                  // after the bridges have their real gradients
     this.loadTrams();
     this.loadRailBridges();
+    // traffic lights where a main road meets other proper streets (see Signals)
+    for (const n of this.nodes) n.signal = Signals.wants(n);
+    Signals.setup();
   },
   // Tram-only track was joined, when the city was baked, to the nearest street junction up to 40 m off. Where a
   // track only passes near a street (across a roundabout) it was cut there and both pieces went out to that

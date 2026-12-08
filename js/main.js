@@ -283,6 +283,7 @@ const App = {
 
     Game.init(map);
     Render.init(scene);
+    Traffic.init(scene);
     if (save) Game.restore(save);
     this.stopLabels = new Map();
 
@@ -393,6 +394,7 @@ const App = {
       else if (k >= '1' && k <= '8') this.setTool(['select', 'stop', 'line', 'track', 'lane', 'remove', 'poles', 'wire'][+k - 1]);
       else if (k === 'r') this.toggleLines();
       else if (k === 'p') this.toggleDemand();
+      else if (k === 'c') this.toggleTraffic();
       else if (k === 'l') this.setPlanMode();
       else if (k === 'enter' && this.draft) this.finishLine();
       else if (k === 'enter' && this.tdraft) this.finishTrack();
@@ -405,6 +407,7 @@ const App = {
     for (const b of document.querySelectorAll('.speed button')) b.onclick = () => this.setSpeed(b.dataset.speed);
     $('#toggle-lines').onclick = () => this.toggleLines();
     $('#toggle-demand').onclick = () => this.toggleDemand();
+    $('#toggle-traffic').onclick = () => this.toggleTraffic();
     $('#finish-line').onclick = () => (this.tdraft ? this.finishTrack() : this.finishLine());
     $('#lines-btn').onclick = () => this.toggleLinesPanel();
     $('#lsp-close').onclick = () => this.toggleLinesPanel(false);
@@ -471,6 +474,7 @@ const App = {
     Render.showLines = on; Render.lineGroup.visible = on;
     $('#toggle-lines').classList.toggle('active', on);
   },
+  toggleTraffic(on = !Traffic.show) { Traffic.show = on; $('#toggle-traffic').classList.toggle('active', on); },
   toggleDemand(on = !this.demandOn) {
     this.demandOn = on; this.demandMesh.visible = on; this.demandV = -1;
     $('#toggle-demand').classList.toggle('active', on);
@@ -657,7 +661,7 @@ const App = {
     const l = v.line, T = VEHICLES[l.model], d = l.dirs[v.dir];
     return `<span class="badge" style="background:${l.color};min-width:24px;height:18px;font-size:11px">${esc(l.name)}</span> ${T.name}<br>` +
       `to ${esc(d.stops[d.stops.length - 1].ref.name)} · ${v.load}/${T.cap} on board · ${kmh(v.v)} km/h` +
-      (v.state === 'layover' ? ' · waiting to depart' : v.hold > 0 ? ' · red light' : v.state === 'dwell' ? ' · at a stop' : '');
+      (v.state === 'layover' ? ' · waiting to depart' : v.red && v.v < 0.5 ? ' · at a red light' : v.state === 'dwell' ? ' · at a stop' : '');
   },
   lineTip(l) {
     return `<span class="badge" style="background:${l.color};min-width:24px;height:18px;font-size:11px">${esc(l.name)}</span> ${MODES[l.mode].icon} ${esc(Net.stops.get(l.stops[0]).name)} – ${esc(Net.stops.get(l.stops[l.stops.length - 1]).name)}<br>` +
@@ -1308,6 +1312,7 @@ const App = {
   loop() {
     const now = performance.now(), dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
+    const t0 = Game.time;
     if ($('#confirm').hidden) Game.update(dt, SPEEDS[this.speed]);
     Render.rebuild();
     Render.drawLines(clamp(this.camDist() / 320, 2.2, 22));
@@ -1321,6 +1326,7 @@ const App = {
     this.updateCamera(dt);
     this.controls.update();
     if (this.moved || this.tool !== 'select' || this.draft) { this.moved = false; this.updateHover(); }
+    Traffic.update(Game.time - t0, this.camera, this.controls.target, this.camDist());
     // (the city isn't drawn while the network map covers it)
     if (NetMap.open) NetMap.frame(); else this.renderer.render(this.scene, this.camera);
     if ((this.hudTimer -= dt) <= 0) { this.hudTimer = 0.25; this.updateHud(); }

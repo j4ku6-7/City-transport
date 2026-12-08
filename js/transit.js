@@ -201,7 +201,7 @@ const Net = {
     for (const p of pieces) {
       const pp = City.piecePoints(p.e, p.s0, p.s1);
       const L = Math.abs(p.s1 - p.s0);
-      spans.push({ e: p.e, s0: s, s1: s + L, fwd: p.s1 >= p.s0 });
+      spans.push({ e: p.e, s0: s, s1: s + L, fwd: p.s1 >= p.s0, u0: p.s0, u1: p.s1 });   // (u: along the street itself)
       for (const q of pp) {
         const last = pts[pts.length - 1];
         if (!last || Math.hypot(last.x - q.x, last.z - q.z) > 0.05) pts.push(q);
@@ -279,10 +279,14 @@ const Net = {
       return lerp(poly.cum[lo], poly.cum[hi], (v - cs[lo]) / ((cs[hi] - cs[lo]) || 1));
     };
     for (const sp of spans) { sp.s0 = map(sp.s0); sp.s1 = map(sp.s1); }
+    // traffic lights: where a stretch drives into a junction with lights (not where it ends at a stop short of it,
+    // nor inside the junction, through its lights already); s is the stop line
     const signals = [];
     for (const sp of spans) {
-      const end = sp.fwd ? sp.e.b : sp.e.a;
-      if (end.signal && sp.s1 < poly.len - 5) signals.push(sp.s1);
+      const end = sp.fwd ? sp.e.b : sp.e.a, c = Signals.byNode.get(end), key = sp.e.id * 2 + (sp.fwd ? 1 : 0);
+      if (!c || Math.abs(sp.u1 - (sp.fwd ? sp.e.len : 0)) > 0.5 || !c.ph.has(key)) continue;
+      const at = sp.s1 - end.stopBack;
+      if (at > 2 && at < poly.len - 5) signals.push({ s: at, c, ph: c.ph.get(key), key, e: sp.e });
     }
     const dir = { poly, center, spans, stops: stops.map((st, i) => ({ ref: st, s: Math.min(map(stopS[i]), poly.len) })), signals, len: poly.len };
     return dir;
@@ -299,12 +303,16 @@ const Net = {
         const lo = Math.max(a, sp.s0), hi = Math.min(b, sp.s1);
         if (hi > lo) tt += (hi - lo) / (this.spanSpeed(line, sp, 0.25) * 0.85);
       }
+      for (const sg of d.signals) if (sg.s >= a && sg.s < b) tt += Signals.expectedWait(sg.c, sg.ph, this.priAt(line, sg.e));
       t += tt + 18 + 10;            // dwell and pulling in and out
       out.push(t);
     }
     void T;
     return out;
   },
+
+  // whether line's vehicles get priority at the lights on street e: a priority lane, or a tram on its own way
+  priAt(line, e) { return this.lane.has(e.id) || line.mode === 'tram' && (e.tramOnly || e.cls >= 5); },
 
   // cruising speed on a span (m/s), with traffic `cong` 0..1
   spanSpeed(line, sp, cong) {
@@ -486,7 +494,6 @@ const Line = {
       v.state = 'run';
       if (v.next >= d.stops.length) { this.endOfDir(line, v); return; }
     }
-    if (v.hold > 0) { v.hold -= dt; v.v = 0; return; }
     // drive towards the next stop
     const stopS = d.stops[v.next].s;
     while (v.span === undefined || v.span >= d.spans.length || d.spans[v.span].s1 < v.s || d.spans[v.span].s0 > v.s) {
@@ -496,18 +503,29 @@ const Line = {
     const sp = d.spans[v.span];
     let vt = Net.spanSpeed(line, sp, Game.congestion()) * Game.weatherSpeed(line.mode);
     const brake = 1.1, gap = stopS - v.s;
-    vt = Math.min(vt, Math.sqrt(2 * brake * Math.max(0, gap)) + 0.4);
-    // keep a little behind the vehicle ahead on the same line
-    v.v = vt > v.v ? Math.min(vt, v.v + T.acc * dt) : vt;
-    const ds = Math.min(gap, v.v * dt);
-    v.s += ds; v.km += ds / 1000;
-    // traffic lights
-    while (v.sig < d.signals.length && d.signals[v.sig] <= v.s) {
-      const e = sp.e, pri = Net.lane.has(e.id) || line.mode === 'tram' && (e.tramOnly || e.cls >= 5);
-      if (Game.rand() < (pri ? 0.12 : 0.38)) v.hold = 4 + Game.rand() * (pri ? 10 : 30);
-      v.sig++;
+    // traffic lights: stop at a red one (behind the cars queued at it), and at amber if there's room to;
+    // with priority, ask for green on the way up to it
+    let lim = gap;
+    v.red = false;
+    const sg = d.signals[v.sig];
+    if (sg && sg.s < stopS) {
+      const at = sg.s - v.s, pri = Net.priAt(line, sg.e);
+      let st = Signals.state(sg.c, sg.ph);
+      if (pri && (st.c === 'r' || st.c === 'a') && at < 150) { Signals.request(sg.c, sg.ph); st = Signals.state(sg.c, sg.ph); }
+      const go = st.c === 'g' || st.c === 'f' || st.c === 'a' && at < v.v * v.v / 5 + 1;
+      if (!go) {
+        const q = pri || typeof Traffic === 'undefined' ? 0 : Traffic.queue(sg.key);
+        lim = Math.min(gap, Math.max(0, at - q));
+        v.red = at < 60;
+      }
     }
-    if (gap - ds <= 0.05) {
+    vt = Math.min(vt, Math.sqrt(2 * brake * Math.max(0, lim)) + (lim < gap ? 0.2 : 0.4));
+    v.v = vt > v.v ? Math.min(vt, v.v + T.acc * dt) : vt;
+    const ds = Math.min(lim, v.v * dt);
+    v.s += ds; v.km += ds / 1000;
+    if (lim < gap && lim - ds <= 0.05) v.v = 0;
+    while (v.sig < d.signals.length && d.signals[v.sig].s < v.s - 0.01) v.sig++;
+    if (lim === gap && gap - ds <= 0.05) {
       v.s = stopS; v.v = 0;
       const last = v.next === d.stops.length - 1;
       const dwell = Game.serveStop(v, v.next, false, last);
