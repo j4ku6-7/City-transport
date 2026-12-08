@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2a2f45">
 <title>City Transport</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
@@ -39,7 +40,7 @@
       <span class="dim">Playing on another computer? Load a file you saved with 💾 in the game.</span>
       <div id="import-result" class="panel" hidden></div>
     </div>
-    <p class="foot">Map data © OpenStreetMap contributors (ODbL). Elevation: AWS Terrain Tiles (Mapzen / SRTM and others).</p>
+    <p class="foot">Map data © OpenStreetMap contributors (ODbL). Elevation: DMR 5.0 (ÚGKK SR, CC BY 4.0), swissALTI3D (© swisstopo), AWS Terrain Tiles (Mapzen / SRTM and others).</p>
   </div>
 </div>
 
@@ -198,7 +199,7 @@
     <p class="dim small">Cheaper tickets win people from their cars; dearer ones bring in more per ride. Tourists hardly care about the price, locals do.</p>
   </div>
 
-  <div id="hintbar" hidden><span id="hint"></span><button id="finish-line" hidden>Finish line ⏎</button></div>
+  <div id="hintbar" hidden><span id="hint"></span><span class="hint-btns"><button id="undo-step" class="hint-btn" hidden title="Take off the last one (Backspace)">↶ Undo</button><button id="cancel-draft" class="hint-btn" hidden title="Stop without saving (Esc)">✕ Cancel</button><button id="finish-line" hidden>Finish line ⏎</button></span></div>
   <div id="tooltip" hidden></div>
   <div id="toasts"></div>
   <div id="danger" hidden></div>
@@ -231,6 +232,8 @@
 <script src="vendor/OrbitControls.js"></script>
 <script src="data/zilina.js"></script>
 <script src="data/kosice.js"></script>
+<script src="data/bern.js"></script>
+<script src="data/lausanne.js"></script>
 <script src="data/innsbruck.js"></script>
 <script src="data/praha.js"></script>
 <script src="js/util.js"></script>

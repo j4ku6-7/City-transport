@@ -20,8 +20,26 @@ const NetMap = {
     $('#nm-out').onclick = () => this.zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.4);
     const cv = this.cv;
     cv.addEventListener('wheel', (e) => { e.preventDefault(); this.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
-    cv.addEventListener('pointerdown', (e) => { this.drag = { x: e.clientX, y: e.clientY, tx: this.view.tx, ty: this.view.ty, moved: false }; cv.setPointerCapture(e.pointerId); });
+    // two fingers: pinch to zoom about the point between them, and move the map with them
+    const pts = new Map();
+    const pinch = () => { const [a, b] = [...pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+    cv.addEventListener('pointerdown', (e) => {
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      cv.setPointerCapture(e.pointerId);
+      if (pts.size === 2) { this.drag = null; this.pinch = pinch(); $('#nm-tip').hidden = true; return; }
+      if (pts.size === 1) this.drag = { x: e.clientX, y: e.clientY, tx: this.view.tx, ty: this.view.ty, moved: false };
+    });
+    const lift = (e) => { pts.delete(e.pointerId); if (pts.size < 2) this.pinch = null; };
+    cv.addEventListener('pointercancel', (e) => { lift(e); this.drag = null; });
     cv.addEventListener('pointermove', (e) => {
+      if (pts.has(e.pointerId)) pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.pinch && pts.size === 2) {
+        const p = pinch(), o = this.pinch;
+        this.view.tx += p.x - o.x; this.view.ty += p.y - o.y;
+        this.zoomAt(p.x, p.y, p.d / (o.d || 1));
+        this.pinch = p;
+        return;
+      }
       const g = this.drag;
       if (g) {
         if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 4) g.moved = true;
@@ -30,6 +48,9 @@ const NetMap = {
       this.mouse = { x: e.clientX, y: e.clientY };
     });
     cv.addEventListener('pointerup', (e) => {
+      const was = pts.size;
+      lift(e);
+      if (was > 1) { this.drag = null; return; }
       const g = this.drag; this.drag = null;
       if (g && !g.moved) this.click(this.pick(e.clientX, e.clientY));
     });
@@ -328,8 +349,9 @@ const NetMap = {
   // ---------- the view ----------
   fit() {
     const b = this.L.bbox, top = $('#nm-head').offsetHeight + 16, pad = 24;
-    const left = $('#nm-lines').offsetWidth + 28, right = 16;
-    const cw = innerWidth - left - right, ch = innerHeight - top - pad;
+    const narrow = innerWidth < 760;
+    const left = narrow ? 12 : $('#nm-lines').offsetWidth + 28, right = narrow ? 12 : 16;
+    const cw = innerWidth - left - right, ch = innerHeight - top - pad - (narrow ? $('#nm-lines').offsetHeight + 8 : 0);
     const k = clamp(Math.min(cw / (b[2] - b[0] || 1), ch / (b[3] - b[1] || 1)), 0.15, 2.5);
     this.view = { k, tx: left + (cw - (b[2] - b[0]) * k) / 2 - b[0] * k, ty: top + (ch - (b[3] - b[1]) * k) / 2 - b[1] * k };
     this.dirty = true;

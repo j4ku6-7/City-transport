@@ -241,7 +241,10 @@ const App = {
     City.buildDemand();
 
     const renderer = this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    // (phones and tablets: fewer pixels and fewer cars, for the battery and the frame rate)
+    const coarse = matchMedia('(pointer: coarse)').matches;
+    renderer.setPixelRatio(Math.min(devicePixelRatio, coarse ? 1.5 : 2));
+    if (coarse) Traffic.MAX = 450;
     renderer.setSize(innerWidth, innerHeight);
     $('#view').appendChild(renderer.domElement);
     const scene = this.scene = new THREE.Scene();
@@ -297,6 +300,8 @@ const App = {
     controls.enableDamping = true; controls.dampingFactor = 0.12;
     controls.maxPolarAngle = 1.42; controls.minDistance = 25; controls.maxDistance = 9000;
     controls.zoomSpeed = 1.2; controls.screenSpacePanning = false;
+    // on a touch screen: one finger moves the map, two pinch and turn it (as map apps do)
+    controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
     controls.update();
 
     this.cursor = new THREE.Mesh(new THREE.RingGeometry(8, 12, 32).rotateX(-Math.PI / 2),
@@ -314,6 +319,8 @@ const App = {
     // the tools and side panels start below the top bar, however many rows it wraps to
     const bar = $('#topbar'), place = () => document.documentElement.style.setProperty('--below-top', `${Math.round(bar.getBoundingClientRect().bottom + 8)}px`);
     new ResizeObserver(place).observe(bar); place();
+    new ResizeObserver(() => this.placeToasts()).observe($('#hintbar'));
+    addEventListener('resize', () => this.placeToasts());
     this.bindStopPanel();
     this.bindFare();
     this.buildLinePicker();
@@ -344,14 +351,41 @@ const App = {
     const el = this.renderer.domElement;
     this.mouse = new THREE.Vector2(); this.ray = new THREE.Raycaster();
     let down = null;
+    // where the pointer is (a finger has no position until it touches, so this is set on every event)
+    const at = (e) => {
+      this.mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+      this.mx = e.clientX; this.my = e.clientY;
+    };
+    // fingers on the screen: with two, it's the camera's (pinch, turn), never a tap or a drag of a line
+    const fingers = new Set();
+    const letGo = () => { if (this.grab) { this.grab = null; this.controls.enabled = true; } clearTimeout(this.holdT); down = null; };
     el.addEventListener('pointerdown', (e) => {
+      at(e);
+      if ((e.pointerType === 'touch') !== !!this.touch) { this.touch = e.pointerType === 'touch'; this.hint(); }
+      if (this.touch) this.touchAt = performance.now();
+      if (e.pointerType === 'touch') { fingers.add(e.pointerId); if (fingers.size > 1) { letGo(); return; } }
       if (this.poleDown(e)) { down = null; return; }
-      down = { x: e.clientX, y: e.clientY, b: e.button };
-      // the line being drawn under the pointer, or a built one (to change): may be dragged
+      down = { x: e.clientX, y: e.clientY, b: e.button, touch: e.pointerType === 'touch' };
+      // the line being drawn under the pointer, or a built one (to change): may be dragged. With a finger, only
+      // after holding it there a moment: a plain drag moves the map, as on any map on a phone
       this.grab = e.button === 0 ? this.routeGrab() || this.lineGrab() : null;
-      if (this.grab) this.controls.enabled = false;                // (so the camera doesn't turn instead)
+      if (this.grab && down.touch) {
+        const g = this.grab;
+        g.wait = true;
+        clearTimeout(this.holdT);
+        this.holdT = setTimeout(() => {
+          if (this.grab !== g || !down || down.far) return;
+          g.wait = false; this.controls.enabled = false;
+          if (navigator.vibrate) navigator.vibrate(15);
+          UI.toast('Drag to send the line another way.');
+        }, 450);
+      } else if (this.grab) this.controls.enabled = false;        // (so the camera doesn't turn instead)
     });
-    el.addEventListener('pointerup', (e) => {
+    const up = (e) => {
+      at(e);
+      if (e.pointerType === 'touch') this.touchAt = performance.now();
+      if (e.pointerType === 'touch') { const many = fingers.size > 1; fingers.delete(e.pointerId); if (many || !down) { if (!fingers.size) letGo(); return; } }
+      clearTimeout(this.holdT);
       if (this.poleUp()) { down = null; return; }
       if (this.grab) {
         const g = this.grab;
@@ -359,19 +393,23 @@ const App = {
         if (g.on) { this.routeDrop(g); down = null; return; }
       }
       if (!down) return;
-      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y) > (down.touch ? 10 : 5);
       if (!moved && down.b === 0) this.click();
       if (!moved && down.b === 2 && this.draft) this.undoStop();
       if (!moved && down.b === 2 && this.tdraft) this.undoTrack();
       down = null;
-    });
+    };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', (e) => { fingers.delete(e.pointerId); letGo(); });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     el.addEventListener('pointermove', (e) => {
-      this.mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-      this.mx = e.clientX; this.my = e.clientY;
+      at(e);
       this.moved = true; this.shift = e.shiftKey;
       this.poleMove();
-      if (this.grab && !this.grab.on && down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) this.routeDragStart(this.grab);
+      const far = down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > (down.touch ? 10 : 5);
+      if (far) down.far = true;
+      if (this.grab && this.grab.wait && far) { this.grab = null; clearTimeout(this.holdT); }   // (a pan, not a hold)
+      if (this.grab && !this.grab.on && !this.grab.wait && far) this.routeDragStart(this.grab);
     });
     el.addEventListener('pointerleave', () => { $('#tooltip').hidden = true; });
     this.keys = new Set();
@@ -409,6 +447,8 @@ const App = {
     $('#toggle-demand').onclick = () => this.toggleDemand();
     $('#toggle-traffic').onclick = () => this.toggleTraffic();
     $('#finish-line').onclick = () => (this.tdraft ? this.finishTrack() : this.finishLine());
+    $('#undo-step').onclick = () => (this.tdraft ? this.undoTrack() : this.undoStop());
+    $('#cancel-draft').onclick = () => (this.tdraft ? this.cancelTrack() : this.cancelDraft());
     $('#lines-btn').onclick = () => this.toggleLinesPanel();
     $('#lsp-close').onclick = () => this.toggleLinesPanel(false);
     $('#export-save').onclick = () => { Save.write(); const n = Save.exportFile(); if (n) UI.toast(`Saved <b>${n}</b> to your downloads.`); };
@@ -647,9 +687,26 @@ const App = {
   cursorAt(x, y, z, color) { this.cursor.visible = true; this.cursor.position.set(x, y + 1, z); this.cursor.material.color.setHex(color); this.cursor.scale.setScalar(clamp(this.camDist() / 900, 0.6, 5)); },
   showTip(html) {
     const el = $('#tooltip');
-    if (!html) { el.hidden = true; return; }
+    // (with a finger there's no hovering: what was under it shows a moment after a touch, then goes)
+    if (!html || this.touch && performance.now() - this.touchAt > 2000) { el.hidden = true; return; }
+    html = this.touchText(html);
     el.innerHTML = html; el.hidden = false;
-    el.style.left = Math.min(innerWidth - 330, this.mx + 16) + 'px'; el.style.top = (this.my + 16) + 'px';
+    el.style.left = Math.max(6, Math.min(innerWidth - el.offsetWidth - 6, this.mx + 16)) + 'px';
+    el.style.top = Math.min(innerHeight - el.offsetHeight - 6, this.my + (this.touch ? -el.offsetHeight - 30 : 16)) + 'px';
+  },
+  // (phones: the messages just above whatever is along the bottom, so they don't cover the panels at the top)
+  placeToasts() {
+    const bar = $('#hintbar'), tools = $('#tools');
+    let top = tools.getBoundingClientRect().top;
+    if (!bar.hidden) top = Math.min(top, bar.getBoundingClientRect().top);
+    document.documentElement.style.setProperty('--toast-bottom', `${Math.round(innerHeight - top + 8)}px`);
+  },
+  // the hints, said for a finger: tap, no keys, hold a line before dragging it
+  touchText(h) {
+    if (!this.touch) return h;
+    h = h.replace(/ \(or (<b>)?Shift\+click(<\/b>)? a street\)/g, '').replace(/<b>drag the line<\/b>/g, '<b>hold the line, then drag</b>')
+      .replace(/\bClick/g, 'Tap').replace(/\bclick/g, 'tap').replace(/ ⏎/g, '');
+    return h.split(' · ').filter((x) => !/Shift|right-tap|Backspace|Enter |Enter<|Esc\b|\(\d\)/.test(x)).join(' · ');
   },
   stopTip(st) {
     const ls = Net.linesAt(st), w = Game.waitingAt(st);
@@ -1074,7 +1131,8 @@ const App = {
     const bar = $('#hintbar'), el = $('#hint');
     let h = null;
     const d = this.draft;
-    $('#finish-line').hidden = !d && !this.tdraft;
+    $('#finish-line').hidden = $('#cancel-draft').hidden = !d && !this.tdraft;
+    $('#undo-step').hidden = !(d && !d.edit && d.refs.length) && !(this.tdraft && this.tdraft.pts && this.tdraft.pts.length);
     $('#finish-line').textContent = this.tdraft ? (this.planMode ? `Plan ${this.tdraft.kind} ⏎` : this.tdraft.kind === 'wire' ? 'String wire ⏎' : 'Lay track ⏎') : d && d.edit ? 'Save line ⏎' : d && d.planned ? 'Plan line ⏎' : 'Finish line ⏎';
     if (this.tool === 'track' || this.tool === 'wire') h = this.trackHint();
     else if (this.tool === 'line') {
@@ -1107,7 +1165,9 @@ const App = {
     else if (this.tool === 'poles') h = this.pe ? `⊥ Editing supports · click the wire to add one · drag to move · + / − height · Del removes · [ ] next · <b>Enter</b> Done (${money(Math.max(0, this.poleChangeCost()))}) · <b>Esc</b> Cancel`
       : 'Click a street with overhead wire to edit its supports: where they stand, how high the wire hangs, and how they hold it up.';
     bar.hidden = !h;
-    if (h) el.innerHTML = h;
+    if (h) el.innerHTML = this.touchText(h);
+    if (this.touch) $('#finish-line').textContent = $('#finish-line').textContent.replace(' ⏎', '');
+    this.placeToasts();
   },
 
   // ---------- line panel ----------
