@@ -53,8 +53,11 @@ const City = {
     this.indexEdges();
     this.shapeBridges();
     this.indexEdges();
-    this.markMain();                  // after the bridges have their real gradients
     this.loadTrams();
+    this.baseEdges = this.edges.length;          // (the save stamp counts only these: see Game.dataStamp)
+    this.fillTrackGaps();
+    this.linkTrackPieces();
+    this.markMain();                  // after the bridges have their real gradients, and the track is whole
     this.loadRailBridges();
     // traffic lights where a main road meets other proper streets (see Signals)
     for (const n of this.nodes) n.signal = Signals.wants(n);
@@ -671,6 +674,156 @@ const City = {
   },
 
   // ---------- the real tram tracks ----------
+  // When the city was baked each street was marked if a tram track runs along it, but short pieces (mostly across
+  // junctions) were missed: the network fell apart into dozens of pieces and tram lines couldn't get from one to the
+  // next. The track itself is whole, so: every street piece the real track runs along, end to end, has track
+  // (along: near its middle line and in its direction, so a street that only crosses the track doesn't)
+  fillTrackGaps() {
+    const G = 30, grid = this.tramGrid;
+    const along = (x, z, dx, dz, r) => {
+      const gx = Math.floor(x / G), gz = Math.floor(z / G);
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const [t, k] of grid.get((gx + i) * 100000 + gz + j) || []) {
+        const a = t.pts[k], b = t.pts[k + 1], ex = b.x - a.x, ez = b.z - a.z, L = Math.hypot(ex, ez) || 1e-9;
+        const f = clamp(((x - a.x) * ex + (z - a.z) * ez) / (L * L), 0, 1);
+        if (Math.hypot(a.x + ex * f - x, a.z + ez * f - z) <= r && Math.abs(ex * dx + ez * dz) / L > 0.8) return true;
+      }
+      return false;
+    };
+    const q = {}, candidate = (e) => !e.track0 && !e.tunnel && e.cls !== PED && e.cls !== TRAMWAY && e.len >= 1;
+    const runsAlong = (e, r) => {
+      const step = Math.min(5, e.len / 2);
+      for (let s = 0; s <= e.len + 1e-6; s += step) { e.poly.at(s, q); if (!along(q.x, q.z, q.dx, q.dz, r)) return false; }
+      return true;
+    };
+    let n = 0;
+    // (as far off as a track in the strip between the two halves of a dual carriageway)
+    for (const e of this.edges) if (candidate(e) && runsAlong(e, Math.max(5, e.width / 2 + 5))) { e.track0 = true; n++; }
+    // then, further off (a track on its own strip beside the street), only to close a gap: a piece that carries on
+    // from track already there, again and again while that closes more
+    const hasTrack = (nd) => nd.adj.some((j) => j.e.track0 || j.e.tramOnly);
+    for (let pass = 0; pass < 8; pass++) {
+      let more = 0;
+      for (const e of this.edges) if (candidate(e) && (hasTrack(e.a) || hasTrack(e.b)) && runsAlong(e, Math.max(6, e.width / 2 + 11))) { e.track0 = true; more++; }
+      n += more;
+      if (!more) break;
+    }
+    this.trackFilled = n;
+  },
+  // Where the track still comes apart (at big junctions the streets' pieces don't line up with it), the real track
+  // shows how it goes on: along each tram track, which pieces of the network it passes over, and where it goes
+  // straight from one piece to another, a short tram-only link between the two (along the real track). Links come
+  // after all the streets, so their ids never change any street's.
+  linkTrackPieces() {
+    const isT = (e) => e.track0 || e.tramOnly;
+    // the pieces, by node
+    const piece = new Map();
+    let np = 0;
+    for (const e0 of this.edges) {
+      if (!isT(e0) || piece.has(e0.a)) continue;
+      const st = [e0.a]; piece.set(e0.a, np);
+      while (st.length) { const n = st.pop(); for (const j of n.adj) if (isT(j.e) && !piece.has(j.to)) { piece.set(j.to, np); st.push(j.to); } }
+      np++;
+    }
+    const root = Array.from({ length: np }, (_, i) => i), find = (i) => { while (root[i] !== i) i = root[i] = root[root[i]]; return i; };
+    // track nodes by 20 m cell
+    const G = 20, grid = new Map();
+    for (const n of piece.keys()) { const k = Math.floor(n.x / G) * 100000 + Math.floor(n.z / G); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(n); }
+    const nearest = (x, z, r) => {
+      let best = null, bd = r;
+      const gx = Math.floor(x / G), gz = Math.floor(z / G);
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const n of grid.get((gx + i) * 100000 + gz + j) || []) { const d = Math.hypot(n.x - x, n.z - z); if (d < bd) { bd = d; best = n; } }
+      return best;
+    };
+    let made = 0;
+    const link = (A, B, pts) => {
+      const e = { id: this.edges.length, a: A, b: B, cls: TRAMWAY, oneway: false, bridge: false, tunnel: false, track0: true, wire0: true, tramOnly: true,
+        name: '', lanes: 1, pts, width: ROADS[TRAMWAY][1], link: true };
+      this.edgeHeights(e);
+      A.adj.push({ e, to: B, fwd: true }); B.adj.push({ e, to: A, fwd: false });
+      this.edges.push(e);
+      root[find(piece.get(A))] = find(piece.get(B)); made++;
+    };
+    // a track in OSM is often several ways end to end (split where another joins, or at a bridge): each is read
+    // together with the 150 m before it and after it on the ways it runs on from, so that a gap at a split is seen
+    const key = (p) => Math.round(p.x / 3) * 100000 + Math.round(p.z / 3), starts = new Map(), ends = new Map();
+    const add = (m, p, t) => { const k = key(p); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const kk = k + i * 100000 + j; let l = m.get(kk); if (!l) m.set(kk, l = []); l.push(t); } };
+    for (const t of this.trams) { add(starts, t.pts[0], t); add(ends, t.pts[t.pts.length - 1], t); }
+    const meets = (m, p, t) => (m.get(key(p)) || []).filter((o) => o !== t);
+    const part = (pts, fromEnd) => {
+      const out = [];
+      let L = 0;
+      for (let i = fromEnd ? pts.length - 1 : 0; fromEnd ? i >= 0 : i < pts.length; i += fromEnd ? -1 : 1) {
+        out.push(pts[i]);
+        if (out.length > 1) L += Math.hypot(pts[i].x - out[out.length - 2].x, pts[i].z - out[out.length - 2].z);
+        if (L > 150) break;
+      }
+      return fromEnd ? out.reverse() : out;
+    };
+    const runs = [];
+    for (const t of this.trams) {
+      const before = meets(ends, t.pts[0], t), after = meets(starts, t.pts[t.pts.length - 1], t);
+      for (const b of before.length ? before : [null]) for (const a of after.length ? after : [null]) {
+        runs.push([...(b ? part(b.pts, true).slice(0, -1) : []), ...t.pts, ...(a ? part(a.pts, false).slice(1) : [])]);
+      }
+    }
+    for (const pts of runs) {
+      const t = { pts };
+      // along the track every 3 m: the track node it passes (if any, within 14 m), where it passes it closest
+      const seq = [], cum = [0];
+      for (let i = 1; i < t.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(t.pts[i].x - t.pts[i - 1].x, t.pts[i].z - t.pts[i - 1].z));
+      for (let i = 0; i < t.pts.length - 1; i++) {
+        const a = t.pts[i], b = t.pts[i + 1], l = cum[i + 1] - cum[i], m = Math.max(1, Math.ceil(l / 3));
+        for (let k = 0; k < m; k++) {
+          const x = lerp(a.x, b.x, k / m), z = lerp(a.z, b.z, k / m), n = nearest(x, z, 14);
+          if (!n) continue;
+          // two pieces both by the track here (one can hide the other from "nearest"): joined straight across
+          const gx = Math.floor(x / G), gz = Math.floor(z / G), rn = find(piece.get(n));
+          let other = null, od = 14;
+          for (let i2 = -1; i2 <= 1; i2++) for (let j2 = -1; j2 <= 1; j2++) for (const o of grid.get((gx + i2) * 100000 + gz + j2) || []) {
+            const d = Math.hypot(o.x - x, o.z - z);
+            if (d < od && find(piece.get(o)) !== rn) { od = d; other = o; }
+          }
+          if (other && Math.hypot(other.x - n.x, other.z - n.z) < 20) link(n, other, [{ x: n.x, z: n.z }, { x: other.x, z: other.z }]);
+          const d = Math.hypot(n.x - x, n.z - z), u = cum[i] + (l * k) / m, last = seq[seq.length - 1];
+          if (last && last.n === n) { if (d < last.d) Object.assign(last, { d, u }); }
+          else seq.push({ n, u, d });
+        }
+      }
+      for (let k = 1; k < seq.length; k++) {
+        const P = seq[k - 1], Q = seq[k];
+        if (Q.u - P.u > 300 || P.n === Q.n) continue;          // (a track on its own, away from any street, can run a long way)
+        const pa = find(piece.get(P.n)), pb = find(piece.get(Q.n));
+        if (pa === pb) continue;
+        // the link: from one node to the other along the track between them (leaving room to swing onto it)
+        const pts = [{ x: P.n.x, z: P.n.z }], room = Math.min(8, (Q.u - P.u) / 3);
+        for (let i = 0; i < t.pts.length; i++) if (cum[i] > P.u + room && cum[i] < Q.u - room) pts.push({ x: t.pts[i].x, z: t.pts[i].z });
+        pts.push({ x: Q.n.x, z: Q.n.z });
+        link(P.n, Q.n, pts);
+      }
+    }
+    // a track that stops short of another piece, pointing at it (a bridge's track ending at its abutment, a few
+    // metres before the junction the line goes on from): joined straight across
+    for (const n of piece.keys()) {
+      const own = n.adj.filter((j) => isT(j.e));
+      if (own.length !== 1) continue;
+      const j0 = own[0], q = j0.e.poly.at(j0.fwd ? Math.min(j0.e.len, 12) : Math.max(0, j0.e.len - 12));
+      let ux = n.x - q.x, uz = n.z - q.z; const ul = Math.hypot(ux, uz) || 1; ux /= ul; uz /= ul;
+      const rn = find(piece.get(n));
+      let best = null, bd = 25;
+      const gx = Math.floor(n.x / G), gz = Math.floor(n.z / G);
+      for (let i = -2; i <= 2; i++) for (let k = -2; k <= 2; k++) for (const o of grid.get((gx + i) * 100000 + gz + k) || []) {
+        if (find(piece.get(o)) === rn) continue;
+        const dx = o.x - n.x, dz = o.z - n.z, d = Math.hypot(dx, dz);
+        if (d < bd && (d < 3 || (dx * ux + dz * uz) / d > 0.3)) { bd = d; best = o; }
+      }
+      if (best) link(n, best, [{ x: n.x, z: n.z }, { x: best.x, z: best.z }]);
+    }
+    if (made) this.indexEdges();
+    this.trackLinks = made;
+    // where the real track ends (trams turn round there: see route)
+    for (const n of this.nodes) n.trackEnd = n.adj.filter((j) => j.e.track0 || j.e.tramOnly).length === 1;
+  },
+
   // one polyline per track as it lies in the street (or on its own strip), from OpenStreetMap. They are drawn as
   // they are, trams on streets that have them run along them, and their overhead wire hangs over them.
   loadTrams() {
@@ -893,7 +1046,9 @@ const City = {
   // ---------- routing ----------
   // may a vehicle of this mode drive along e (forward = from e.a to e.b)?
   canUse(mode, e, forward) {
-    if (mode === 'tram') return e.cls !== 0 && e.grade <= TRAM_MAX_GRADE;
+    // (the limit is for new track: where real track runs trams do too, whatever bumps the ground has along it, as
+    // over a railway or under an overpass, which the ground's heights don't know about)
+    if (mode === 'tram') return e.cls !== 0 && (e.track0 || e.tramOnly || e.grade <= TRAM_MAX_GRADE);
     // stringing overhead wire (the 🚎 Wire tool): along any street a trolleybus or tram might take, either way
     if (mode === 'wire') return e.cls !== 0 && e.cls !== PED && !e.tunnel;
     if (e.cls === PED || e.cls === TRAMWAY) return false;
@@ -932,13 +1087,23 @@ const City = {
     if (fwdOk(fe) && dir !== false) start(fe.b, true, this.edgeCost(mode, fe, has) * (fe.len - from.s) / (fe.len || 1));
     if (revOk(fe) && dir !== true) start(fe.a, false, this.edgeCost(mode, fe, has) * from.s / (fe.len || 1));
     const te = to.e;
-    // may a tram that came along e (fwd: from e.a to e.b) go on along f? (not turning back more than ~120°)
-    const sharp = (e, fwd, f, ffwd) => {
-      if (!turns) return false;
+    // may a tram that came along e (fwd: from e.a to e.b) go on along f? Not turning back more than ~120°; on the
+    // real track up to ~150° (where the streets that carry it meet at a junction they don't follow its curves), and
+    // at the very end of the real track it turns round (the loop real termini have, which the map doesn't)
+    // (the same where the real track has no way on that isn't that sharp: the end of a loop the map drew as a point)
+    const real = (x) => x.track0 || x.tramOnly;
+    const tooSharp = (e, fwd, f, ffwd) => {
       if (f === e && ffwd !== fwd) return true;
       const u = this.leaveDir(e, !fwd), v = this.leaveDir(f, ffwd);
-      return u[0] * v[0] + u[1] * v[1] > 0.5;          // (u points back the way it came)
+      return u[0] * v[0] + u[1] * v[1] > (real(e) && real(f) ? 0.87 : 0.5);          // (u points back the way it came)
     };
+    const stuck = new Map();
+    const noWayOn = (e, fwd) => {
+      const k = e.id * 2 + (fwd ? 1 : 0);
+      if (!stuck.has(k)) stuck.set(k, !(fwd ? e.b : e.a).adj.some((j) => real(j.e) && use(j.e, j.fwd) && !tooSharp(e, fwd, j.e, j.fwd)));
+      return stuck.get(k);
+    };
+    const sharp = (e, fwd, f, ffwd) => turns && tooSharp(e, fwd, f, ffwd) && !(real(e) && real(f) && noWayOn(e, fwd));
     let bestEnd = null, bestCost = Infinity;
     const done = new Set();
     while (heap.size) {

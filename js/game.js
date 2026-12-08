@@ -582,7 +582,7 @@ const Game = {
       at: { track: this.edgeSpots(Net.track), wire: this.edgeSpots(Net.wire), lane: this.edgeSpots(Net.lane) },
     };
   },
-  dataStamp() { return `${City.edges.length}/${City.baseNodes}/${this.map.bbox.join(',')}`; },
+  dataStamp() { return `${City.baseEdges ?? City.edges.length}/${City.baseNodes}/${this.map.bbox.join(',')}`; },
   edgeSpots(ids) { return [...ids].map((id) => { const p = City.edges[id].poly.at(City.edges[id].len / 2); return [+p.x.toFixed(1), +p.z.toFixed(1)]; }); },
 
   restore(d) {
