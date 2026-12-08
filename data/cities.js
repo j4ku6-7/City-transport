@@ -33,5 +33,22 @@ window.CITIES = {
   "wires": 390,
   "stations": 8,
   "bytes": 18022660
+ },
+ "bern": {
+  "key": "bern",
+  "name": "Bern",
+  "region": "Switzerland",
+  "level": "Hard",
+  "about": "The old town on its rock in a tight bend of the Aare, the river 30 m below in its gorge with only the high bridges across, the station squeezed in at the neck, and the Gurten looking down from the south. People here ride trams and trolleybuses more than anywhere.",
+  "w": 723,
+  "h": 697,
+  "cell": 10.0,
+  "minH": 484,
+  "maxH": 862,
+  "buildings": 26468,
+  "tracks": 473,
+  "wires": 353,
+  "stations": 10,
+  "bytes": 8134545
  }
 };

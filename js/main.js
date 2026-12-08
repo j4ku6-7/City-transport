@@ -365,9 +365,7 @@ const App = {
     controls.enableDamping = true; controls.dampingFactor = 0.12;
     controls.maxPolarAngle = 1.42; controls.minDistance = 25; controls.maxDistance = 9000;
     controls.zoomSpeed = 1.2; controls.screenSpacePanning = false;
-    // on a touch screen: one finger moves the map, two pinch and turn it (as map apps do)
-    controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
-    controls.update();
+    controls.update();          // (the mouse and fingers move it through bindCamera, camera.js)
 
     this.cursor = new THREE.Mesh(new THREE.RingGeometry(8, 12, 32).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true }));
@@ -376,6 +374,7 @@ const App = {
     this.hoverMesh = null;
 
     this.bindInput();
+    this.bindCamera();
     this.bindLinePanel();
     this.bindPoles();
     this.bindPlans();
@@ -1478,6 +1477,7 @@ const App = {
       t.lerpVectors(f.fromT, f.toT, e); c.position.lerpVectors(f.fromP, f.toP, e);
       if (u >= 1) this.fly = null;
     }
+    this.stepZoom(dt);
     const k = this.keys, dist = this.camDist();
     let fx = 0, fz = 0, rot = 0;
     if (k.has('w') || k.has('arrowup')) fz += 1;
@@ -1495,7 +1495,13 @@ const App = {
     if (rot) { const off = c.position.clone().sub(t).applyAxisAngle(new THREE.Vector3(0, 1, 0), rot * 1.4 * dt); c.position.copy(t).add(off); }
     const cx = clamp(t.x, 0, Terrain.W), cz = clamp(t.z, 0, Terrain.D);
     if (cx !== t.x || cz !== t.z) { c.position.x += cx - t.x; c.position.z += cz - t.z; t.x = cx; t.z = cz; }
-    if (!this.fly) { const dy = (Terrain.height(t.x, t.z) - t.y) * Math.min(1, dt * 6); t.y += dy; c.position.y += dy; }
+    // the view's centre settles onto the ground under it: gently, and not while the map is held (that would slide it
+    // out from under the pointer), from the ground round about rather than the one spot (no bobbing over every bump)
+    if (!this.fly && !(this.cam && this.cam.busy) && !this.zoomQ) {
+      const r = Math.min(dist * 0.08, 120);
+      const g = (Terrain.height(t.x, t.z) * 2 + Terrain.height(t.x + r, t.z) + Terrain.height(t.x - r, t.z) + Terrain.height(t.x, t.z + r) + Terrain.height(t.x, t.z - r)) / 6;
+      const dy = (g - t.y) * Math.min(1, dt * 3); t.y += dy; c.position.y += dy;
+    }
     const floor = Terrain.inside(c.position.x, c.position.z) ? Terrain.height(c.position.x, c.position.z) + 8 : -Infinity;
     if (c.position.y < floor) c.position.y = floor;
     const near = clamp(dist / 500, 0.5, 15);

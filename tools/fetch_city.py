@@ -28,6 +28,8 @@ FINE = 2.5            # detail grid, metres (CELL / 4)
 FINE_TOL = 0.8        # refine a 10 m cell where its plain surface is this far off the measured ground
 UA = {"User-Agent": "city-transport-data-fetch"}
 OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]
+# Switzerland has its own Overpass, run by the Swiss OSM association: it holds only Switzerland and is far less busy
+OVERPASS_CH = "https://overpass.osm.ch/api/interpreter"
 TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 ZOOM = 15
 CELL = 10.0
@@ -52,7 +54,10 @@ CITIES = {
     "bern": {
         "name": "Bern", "region": "Switzerland", "level": "Hard",
         "bbox": [46.912, 7.385, 46.975, 7.480], "levels": 4, "carPain": 1.2, "lidar": "ch",
-        "parts": [[46.944, 7.385, 46.975, 7.432], [46.944, 7.432, 46.975, 7.480], [46.912, 7.385, 46.944, 7.432], [46.912, 7.432, 46.944, 7.480]],
+        "parts": [[46.944, 7.385, 46.975, 7.432], [46.944, 7.432, 46.975, 7.480],
+                  # (the south in smaller pieces: the busy servers kept timing out on the bigger ones)
+                  [46.912, 7.385, 46.928, 7.409], [46.912, 7.409, 46.928, 7.432], [46.912, 7.432, 46.928, 7.456], [46.912, 7.456, 46.928, 7.48],
+                  [46.928, 7.385, 46.944, 7.409], [46.928, 7.409, 46.944, 7.432], [46.928, 7.432, 46.944, 7.456], [46.928, 7.456, 46.944, 7.48]],
         "about": "The old town on its rock in a tight bend of the Aare, the river 30 m below in its gorge with only the high bridges across, the station squeezed in at the neck, and the Gurten looking down from the south. People here ride trams and trolleybuses more than anywhere.",
     },
     "lausanne": {
@@ -117,14 +122,18 @@ out geom;"""
         with open(path) as f:
             return json.load(f)
     data = urllib.parse.urlencode({"data": q}).encode()
+    servers = ([OVERPASS_CH] if CITIES.get(key, {}).get("lidar") == "ch" else []) + OVERPASS
     for attempt in range(6):
-        url = OVERPASS[attempt % len(OVERPASS)]
+        url = servers[attempt % len(servers)]
         try:
             print(f"  overpass ({url.split('/')[2]})…", flush=True)
             req = urllib.request.Request(url, data=data, headers=UA)
             with urllib.request.urlopen(req, timeout=400) as r:
                 raw = r.read()
-            j = json.loads(raw)
+            try:
+                j = json.loads(raw)
+            except ValueError:
+                raise ValueError("not JSON: " + raw[:160].decode("utf-8", "replace").replace("\n", " "))
             with open(path, "wb") as f:
                 f.write(raw)
             return j
@@ -646,12 +655,34 @@ def bake(key):
     q = np.clip(np.round((H - minH) / scale), 0, 65535).astype("<u2")
     heights = base64.b64encode(q.tobytes()).decode()
 
-    els, seen_el = [], set()
+    els, seen_el = [], {}
     for part in C.get("parts", [C["bbox"]]):
         for el in overpass(key, part)["elements"]:
             k = (el["type"], el["id"])
             if k not in seen_el:
-                seen_el.add(k); els.append(el)
+                seen_el[k] = el; els.append(el)
+            elif el.get("geometry") and seen_el[k].get("geometry") and len(el["geometry"]) == len(seen_el[k]["geometry"]):
+                # (a way in two parts: points one part left out, the other may have)
+                seen_el[k]["geometry"] = [a or b for a, b in zip(seen_el[k]["geometry"], el["geometry"])]
+    # some servers leave out a way's points that they don't hold (null): keep the longest unbroken run of it
+    for el in els:
+        g = el.get("geometry")
+        if el["type"] != "way" or not g or all(g):
+            continue
+        best, i = (0, 0), 0
+        while i < len(g):
+            if g[i] is None:
+                i += 1; continue
+            j = i
+            while j < len(g) and g[j] is not None:
+                j += 1
+            if j - i > best[1] - best[0]:
+                best = (i, j)
+            i = j
+        el["geometry"] = g[best[0]:best[1]]
+        if "nodes" in el:
+            el["nodes"] = el["nodes"][best[0]:best[1]]
+    els = [el for el in els if el["type"] != "way" or len(el.get("geometry") or []) >= 2]
     print(f"  {len(els)} OSM elements", flush=True)
 
     # ---- landuse raster (5 m) for classifying buildings without a clear tag ----
