@@ -558,7 +558,7 @@ const Game = {
   },
 
   rollWeather(kind) {
-    const R = this.rand, snowy = { innsbruck: 0.18, zilina: 0.12, kosice: 0.1, praha: 0.08 }[this.map.base || this.map.key] || 0.1;
+    const R = this.rand, snowy = { innsbruck: 0.18, zilina: 0.12, kosice: 0.1, praha: 0.08, bern: 0.1, lausanne: 0.07 }[this.map.base || this.map.key] || 0.1;
     const pick = (prev) => {
       const r = R();
       if (r < 0.4) return prev;            // spells of weather

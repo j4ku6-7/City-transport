@@ -1578,7 +1578,7 @@ const City = {
     const m = this.map, rnd = mulberry32(7), buckets = new Map();
     let pos, nor, col;
     const c = new THREE.Color(), roofC = new THREE.Color(), tile = new THREE.Color(0xa65a44), grey = new THREE.Color(0x8f9296);
-    const red = { zilina: 0.45, kosice: 0.45, praha: 0.6, innsbruck: 0.25 }[m.base || m.key] ?? 0.35;
+    const red = { zilina: 0.45, kosice: 0.45, praha: 0.6, innsbruck: 0.25, bern: 0.55, lausanne: 0.4 }[m.base || m.key] ?? 0.35;
     for (const b of m.buildings) {
       const cls = m.bclasses[b[0]], h = b[1] / 10, n = (b.length - 2) / 2;
       const P = [];

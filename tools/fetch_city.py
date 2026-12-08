@@ -6,7 +6,8 @@ Usage:  python3 tools/fetch_city.py [city ...]      (writes data/<city>.js; no n
         python3 tools/fetch_city.py --rails [city ...]   (only the railways again, in cities already baked)
 
 Elevation: Slovak cities use the national airborne-laser terrain model DMR 5.0 (ÚGKK SR, CC BY 4.0), the bare
-ground measured to the metre, through its INSPIRE download service; others the AWS Terrain Tiles. The ground is
+ground measured to the metre, through its INSPIRE download service; Swiss ones swissALTI3D (swisstopo, open data),
+the laser-measured ground on a 2 m grid, in 1 km tiles from the federal STAC catalogue; others the AWS Terrain Tiles. The ground is
 stored on a 10 m grid, plus 2.5 m detail in the cells where the 10 m grid misses the real shape by more than
 FINE_TOL (embankments, ramps, cuttings, river banks).
 
@@ -22,6 +23,7 @@ OSM_CACHE = os.path.join(ROOT, ".osm-cache")
 DEM_CACHE = os.path.join(ROOT, ".dem-cache")
 LIDAR_CACHE = os.path.join(ROOT, ".lidar-cache")
 SK_WCS = "https://inspirews.skgeodesy.sk/geoserver/el/ows"
+CH_STAC = "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items"
 FINE = 2.5            # detail grid, metres (CELL / 4)
 FINE_TOL = 0.8        # refine a 10 m cell where its plain surface is this far off the measured ground
 UA = {"User-Agent": "city-transport-data-fetch"}
@@ -46,6 +48,18 @@ CITIES = {
         "parts": [[48.700, 21.196, 48.789, 21.310], [48.700, 21.180, 48.789, 21.196],
                   [48.656, 21.180, 48.700, 21.310], [48.612, 21.180, 48.656, 21.310]],
         "about": "Spread out along the Hornád: the long Hlavná boulevard through the old town, big housing estates up on Ťahanovce and Furča, Kavečany in the hills above, and the fast tram south over the VSS bridge to the Nippon Steel works.",
+    },
+    "bern": {
+        "name": "Bern", "region": "Switzerland", "level": "Hard",
+        "bbox": [46.912, 7.385, 46.975, 7.480], "levels": 4, "carPain": 1.2, "lidar": "ch",
+        "parts": [[46.944, 7.385, 46.975, 7.432], [46.944, 7.432, 46.975, 7.480], [46.912, 7.385, 46.944, 7.432], [46.912, 7.432, 46.944, 7.480]],
+        "about": "The old town on its rock in a tight bend of the Aare, the river 30 m below in its gorge with only the high bridges across, the station squeezed in at the neck, and the Gurten looking down from the south. People here ride trams and trolleybuses more than anywhere.",
+    },
+    "lausanne": {
+        "name": "Lausanne", "region": "Switzerland", "level": "Expert",
+        "bbox": [46.503, 6.585, 46.552, 6.670], "levels": 5, "carPain": 1.1, "lidar": "ch",
+        "parts": [[46.528, 6.585, 46.552, 6.628], [46.528, 6.628, 46.552, 6.670], [46.503, 6.585, 46.528, 6.628], [46.503, 6.628, 46.528, 6.670]],
+        "about": "Built up a hillside: 450 m from the lake at Ouchy to Epalinges above, streets climbing 10% and more, the old town on its ridges between ravines bridged at roof height. Trolleybuses and a rack-steep metro do the climbing; buses struggle.",
     },
     "innsbruck": {
         "name": "Innsbruck", "region": "Tirol, Austria", "level": "Hard",
@@ -206,6 +220,97 @@ def lidar_sk(lat, lon):
         big[r[0]:r[0] + t.shape[0], r[1]:r[1] + t.shape[1]] = t[:k, :k]
     # pixel centres: E = e0 + FINE * (i + 0.5), N = n1 - FINE * (j + 0.5)
     fx, fy = (E - e0) / FINE - 0.5, (n1 - N) / FINE - 0.5
+    i = np.clip(np.floor(fx).astype(int), 0, big.shape[1] - 2); j = np.clip(np.floor(fy).astype(int), 0, big.shape[0] - 2)
+    u, v = fx - i, fy - j
+    return ((big[j, i] * (1 - u) + big[j, i + 1] * u) * (1 - v) + (big[j + 1, i] * (1 - u) + big[j + 1, i + 1] * u) * v)
+
+
+def lv95(lat, lon):
+    """WGS84 latitude/longitude -> Swiss LV95 easting, northing in metres (swisstopo's approximate formulas, ~1 m)"""
+    p = (np.asarray(lat) * 3600 - 169028.66) / 10000
+    l = (np.asarray(lon) * 3600 - 26782.5) / 10000
+    E = 2600072.37 + 211455.93 * l - 10938.51 * l * p - 0.36 * l * p ** 2 - 44.54 * l ** 3
+    N = 1200147.07 + 308807.95 * p + 3745.25 * l ** 2 + 76.63 * p ** 2 - 194.56 * l ** 2 * p + 119.79 * p ** 3
+    return E, N
+
+
+CH_RES = 2.0     # metres per sample of the swissALTI3D tiles used
+_ch_index = {}
+
+
+def ch_index(lat, lon):
+    """the newest swissALTI3D tile over each 1 km square around these points: {(E km, N km): url}"""
+    s, w, n, e = float(np.min(lat)) - 0.01, float(np.min(lon)) - 0.01, float(np.max(lat)) + 0.01, float(np.max(lon)) + 0.01
+    key = f"{s:.3f},{w:.3f},{n:.3f},{e:.3f}"
+    if key in _ch_index:
+        return _ch_index[key]
+    os.makedirs(LIDAR_CACHE, exist_ok=True)
+    fn = os.path.join(LIDAR_CACHE, "alti3d-index-" + hashlib.sha1(key.encode()).hexdigest()[:10] + ".json")
+    if os.path.exists(fn):
+        with open(fn) as f:
+            items = json.load(f)
+    else:
+        items, url = [], f"{CH_STAC}?bbox={w},{s},{e},{n}&limit=100"
+        while url:
+            j = json.loads(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120).read())
+            for f in j["features"]:
+                for k, a in f["assets"].items():
+                    if k.endswith(f"_{CH_RES:g}_2056_5728.tif"):
+                        items.append([f["id"], a["href"]])
+            url = next((l["href"] for l in j.get("links", []) if l.get("rel") == "next"), None)
+        with open(fn, "w") as f:
+            json.dump(items, f)
+    best = {}
+    for iid, href in items:   # swissalti3d_<year>_<E km>-<N km>
+        _, year, en = iid.split("_")
+        E, N = (int(v) for v in en.split("-"))
+        if (E, N) not in best or year > best[(E, N)][0]:
+            best[(E, N)] = (year, href)
+    _ch_index[key] = {k: v[1] for k, v in best.items()}
+    return _ch_index[key]
+
+
+def ch_tile(url):
+    """one 1 km swissALTI3D tile (rows from north to south), cached; NaN where there's no data"""
+    os.makedirs(LIDAR_CACHE, exist_ok=True)
+    fn = os.path.join(LIDAR_CACHE, url.rsplit("/", 1)[1].replace(".tif", ".npy"))
+    if os.path.exists(fn):
+        return np.load(fn)
+    for attempt in range(5):
+        try:
+            data = urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300).read()
+            a = np.array(Image.open(io.BytesIO(data)), dtype=np.float32)
+            break
+        except Exception as ex:  # busy server: wait and try again
+            print(f"   swissALTI3D tile failed ({ex}), retrying", flush=True)
+            time.sleep(5 * (attempt + 1))
+    else:
+        raise RuntimeError("swissALTI3D download failed")
+    a[(a < -100) | (a > 5000)] = np.nan
+    np.save(fn, a)
+    return a
+
+
+def lidar_ch(lat, lon):
+    """swissALTI3D ground height at arrays of latitude/longitude (bilinear between the 2 m samples)"""
+    E, N = lv95(lat, lon)
+    idx = ch_index(lat, lon)
+    e0, e1 = int(E.min() // 1000) * 1000, int(E.max() // 1000 + 1) * 1000
+    n0, n1 = int(N.min() // 1000) * 1000, int(N.max() // 1000 + 1) * 1000
+    k = int(1000 / CH_RES)
+    big = np.full(((n1 - n0) // 1000 * k, (e1 - e0) // 1000 * k), np.nan, dtype=np.float32)
+    tiles = [(te, tn) for tn in range(n0, n1, 1000) for te in range(e0, e1, 1000)]
+    for c, (te, tn) in enumerate(tiles):
+        url = idx.get((te // 1000, tn // 1000))
+        if not url:
+            continue
+        if c % 10 == 0:
+            print(f"  laser terrain {c}/{len(tiles)} tiles", flush=True)
+        t = ch_tile(url)
+        r = (n1 - tn - 1000) // 1000 * k, (te - e0) // 1000 * k
+        big[r[0]:r[0] + k, r[1]:r[1] + k] = t[:k, :k]
+    # pixel centres: E = e0 + RES * (i + 0.5), N = n1 - RES * (j + 0.5)
+    fx, fy = (E - e0) / CH_RES - 0.5, (n1 - N) / CH_RES - 0.5
     i = np.clip(np.floor(fx).astype(int), 0, big.shape[1] - 2); j = np.clip(np.floor(fy).astype(int), 0, big.shape[0] - 2)
     u, v = fx - i, fy - j
     return ((big[j, i] * (1 - u) + big[j, i + 1] * u) * (1 - v) + (big[j + 1, i] * (1 - u) + big[j + 1, i + 1] * u) * v)
@@ -459,7 +564,8 @@ def bake(key):
     xs, zs = np.meshgrid(np.arange(nx) * CELL, np.arange(nz) * CELL)
     lat, lon = P.ll(xs, zs)
     fine = None
-    if C.get("lidar") == "sk":
+    if C.get("lidar") in ("sk", "ch"):
+        laser = lidar_sk if C["lidar"] == "sk" else lidar_ch
         # the measured ground every 2.5 m, row by row; the 10 m grid is every fourth point of it
         F = int(CELL / FINE)
         fnx, fnz = (nx - 1) * F + 1, (nz - 1) * F + 1
@@ -469,16 +575,16 @@ def bake(key):
             zz = np.arange(r0, min(fnz, r0 + 400)) * FINE
             gx, gz = np.meshgrid(fx, zz)
             la, lo = P.ll(gx, gz)
-            Hf[r0:r0 + len(zz)] = lidar_sk(la, lo)
+            Hf[r0:r0 + len(zz)] = laser(la, lo)
         miss = np.isnan(Hf)
         if miss.any():  # outside the survey (abroad): the coarse tiles
             print(f"  {miss.mean() * 100:.2f}% of the ground has no laser data: filled from the terrain tiles", flush=True)
             jj, ii = np.nonzero(miss)
             la, lo = P.ll(ii * FINE, jj * FINE)
             Hf[jj, ii] = dem(la, lo)
-        # the service gives heights above the GRS80 ellipsoid; the geoid lies ~40 m above it here, so take off the
-        # offset to the sea-level heights of the terrain tiles (one number: it changes by well under a metre
-        # across a city)
+        # the Slovak service gives heights above the GRS80 ellipsoid (the geoid lies ~40 m above it there), the Swiss
+        # one above Swiss sea level: take off the offset to the sea-level heights of the terrain tiles (one number:
+        # it changes by well under a metre across a city)
         sj, si = np.meshgrid(np.arange(0, fnz, 40), np.arange(0, fnx, 40), indexing="ij")
         la, lo = P.ll(si * FINE, sj * FINE)
         geoid = float(np.nanmedian(Hf[sj, si] - dem(la, lo)))
@@ -492,7 +598,7 @@ def bake(key):
         bits, off, n_err, n_ref = fine_layer(Hf, H)
         print(f"  2.5 m detail in {n_ref} of {(nx - 1) * (nz - 1)} cells ({n_err} off by more than {FINE_TOL} m), {len(off)} points", flush=True)
         fine = {"tol": FINE_TOL, "cells": base64.b64encode(bits.tobytes()).decode(), "cm": base64.b64encode(off.tobytes()).decode()}
-        source = "DMR 5.0 laser terrain (ÚGKK SR, CC BY 4.0)"
+        source = "DMR 5.0 laser terrain (ÚGKK SR, CC BY 4.0)" if C["lidar"] == "sk" else "swissALTI3D laser terrain (swisstopo)"
     else:
         H = np.zeros_like(xs)
         for dx, dz in ((-2.5, -2.5), (2.5, -2.5), (-2.5, 2.5), (2.5, 2.5)):
