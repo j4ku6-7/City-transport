@@ -19,6 +19,8 @@ const BCOLORS = {
 const City = {
   load(map) {
     this.map = map;
+    this.smoothRails(map);
+    this.bridgeDips(map);
     const N = map.nodes;
     this.nodes = [];
     for (let i = 0; i < N.length; i += 2) {
@@ -851,6 +853,150 @@ const City = {
       }
       return t;
     });
+  },
+  // ---------- the railway's curves ----------
+  // The data has each line simplified to straight pieces, so a curve is a row of kinks. Every bend where the track
+  // simply runs on (two neighbours, wherever the line's ways are cut: a bridge's end too) is rounded off here, once,
+  // before anything else reads the lines: the track drawn, the bridges and the trains all follow the same curve.
+  // A bend's curve starts and ends at most halfway along each piece (so the next bend's has room), so a curve the
+  // simplification cut into pieces comes back as one curve. Switches and ends stay where they are.
+  smoothRails(map) {
+    if (!map.rails || map._railsSmooth) return;
+    map._railsSmooth = true;
+    // (the data's in decimetres) the widest radius tried, the longest reach, the sharpest bend (rad) rounded
+    const R = 12000, MAXT = 900, STEP = 30, MAXTURN = 1.6;
+    const key = (x, z) => x * 4e6 + z;
+    const nbr = new Map();                    // each point: the points it's joined to
+    for (const [, f] of map.rails) for (let i = 0; i < f.length; i += 2) {
+      const k = key(f[i], f[i + 1]);
+      let s = nbr.get(k); if (!s) nbr.set(k, s = new Set());
+      if (i > 0) s.add(key(f[i - 2], f[i - 1]));
+      if (i + 2 < f.length) s.add(key(f[i + 2], f[i + 3]));
+    }
+    const arcs = new Map();                   // the rounded bends, by point: from the side towards `from` to the other
+    const arc = (k, px, pz, vx, vz, qx, qz) => {
+      if (arcs.has(k)) {
+        const { from, pts } = arcs.get(k);
+        if (!pts || from === key(px, pz)) return pts;
+        const o = []; for (let i = pts.length - 2; i >= 0; i -= 2) o.push(pts[i], pts[i + 1]);   // (the other way round)
+        return o;
+      }
+      let ax = vx - px, az = vz - pz, bx = qx - vx, bz = qz - vz;
+      const la = Math.hypot(ax, az), lb = Math.hypot(bx, bz);
+      let pts = null;
+      if (la > 0 && lb > 0) {
+        ax /= la; az /= la; bx /= lb; bz /= lb;
+        const turn = Math.acos(clamp(ax * bx + az * bz, -1, 1));
+        if (turn > 0.003 && turn < MAXTURN) {
+          const T = Math.min(R * Math.tan(turn / 2), la / 2, lb / 2, MAXT);
+          if (T > 5) {
+            // a quadratic curve from T before the bend to T after it (an even count of steps: both halves of a bend
+            // where two ways meet end at the same middle point)
+            const n = 2 * Math.max(1, Math.ceil(Math.max(T / STEP, turn / 0.035) / 2));
+            const sx = vx - ax * T, sz = vz - az * T, ex = vx + bx * T, ez = vz + bz * T;
+            pts = [];
+            for (let i = 0; i <= n; i++) {
+              const t = i / n, u = 1 - t;
+              pts.push(Math.round(u * u * sx + 2 * u * t * vx + t * t * ex), Math.round(u * u * sz + 2 * u * t * vz + t * t * ez));
+            }
+          }
+        }
+      }
+      arcs.set(k, { from: key(px, pz), pts });
+      return pts;
+    };
+    // a point's two neighbours (if it has exactly two), the one this way comes from first
+    const pair = (f, i) => {
+      const s = nbr.get(key(f[i], f[i + 1]));
+      if (!s || s.size !== 2) return null;
+      const [m, n] = [...s], here = i > 0 ? key(f[i - 2], f[i - 1]) : key(f[i + 2], f[i + 3]);
+      return { here, other: m === here ? n : m };
+    };
+    const unkey = (k) => { const x = Math.round(k / 4e6); return [x, k - x * 4e6]; };
+    for (const r of map.rails) {
+      const f = r[1], out = [];
+      for (let i = 0; i < f.length; i += 2) {
+        const x = f[i], z = f[i + 1], k = key(x, z), p = pair(f, i);
+        if (!p) { out.push(x, z); continue; }
+        const [hx, hz] = unkey(p.here), [ox, oz] = unkey(p.other);
+        const first = i === 0, last = i + 2 >= f.length;
+        // the bend as this way runs through it: from the neighbour behind to the one ahead
+        const pts = first ? arc(k, ox, oz, x, z, hx, hz) : arc(k, hx, hz, x, z, ox, oz);
+        if (!pts) { out.push(x, z); continue; }
+        const mid = pts.length / 2 - 1;            // (the middle point's index, x)
+        if (first) out.push(...pts.slice(mid));          // a way that starts here: the bend's second half
+        else if (last) out.push(...pts.slice(0, mid + 2)); // one that ends here: its first half
+        else out.push(...pts);
+      }
+      // (no two points within 2 m: where one bend's curve ends and the next one's starts, a rounding apart.
+      // The way's own ends stay, they're where it meets the next)
+      const g = [];
+      for (let i = 0; i < out.length; i += 2) {
+        const n = g.length, near = n && Math.hypot(g[n - 2] - out[i], g[n - 1] - out[i + 1]) < 20;
+        if (!near) g.push(out[i], out[i + 1]);
+        else if (i + 2 >= out.length && n > 2) { g[n - 2] = out[i]; g[n - 1] = out[i + 1]; }
+      }
+      r[1] = g;
+    }
+  },
+  // ---------- the bridges the data leaves out ----------
+  // A railway can't dip: where the ground under a track the data has on the ground drops away sharply and comes
+  // back (a stream, a canal or a street underneath that the data has no bridge over, or a hole the elevation
+  // data has where it took a bridge out), that stretch becomes a bridge, so the deck is drawn and the trains keep
+  // level. A dip: more than DEPTH below the ground on both sides within a reach (several reaches, so narrow and
+  // wider ones are both found; a slope or a gentle valley the line runs down into is neither).
+  bridgeDips(map) {
+    if (!map.rails || map._railsDips) return;
+    map._railsDips = true;
+    const STEP = 3, REACH = [5, 10, 20], DEPTH = 2, PAD = 6;     // (steps of 3 m: 15, 30 and 60 m either side)
+    const out = [];
+    for (const r of map.rails) {
+      const [fl, f] = r;
+      if (fl & 6 || f.length < 4) { out.push(r); continue; }
+      // the way every 3 m: where, how far along, how high the ground is
+      const cum = [0];
+      for (let i = 2; i < f.length; i += 2) cum.push(cum[cum.length - 1] + Math.hypot(f[i] - f[i - 2], f[i + 1] - f[i - 1]) / 10);
+      const L = cum[cum.length - 1], n = Math.max(1, Math.ceil(L / STEP)), S = [], Y = [];
+      for (let k = 0, i = 0; k <= n; k++) {
+        const s = L * k / n;
+        while (i < cum.length - 2 && cum[i + 1] < s) i++;
+        const t = clamp((s - cum[i]) / ((cum[i + 1] - cum[i]) || 1), 0, 1);
+        const x = lerp(f[2 * i], f[2 * i + 2], t) / 10, z = lerp(f[2 * i + 1], f[2 * i + 3], t) / 10;
+        S.push(s); Y.push(Terrain.inside(x, z) ? Terrain.height(x, z) : NaN);
+      }
+      // (near the way's ends, as far as it goes: a dip right by a switch counts too)
+      const dip = S.map((_, k) => k >= 2 && k <= n - 2 && REACH.some((w) => Y[k] < Math.min(Y[Math.max(0, k - w)], Y[Math.min(n, k + w)]) - DEPTH));
+      // the dips as stretches, joined where they are close, a little longer either side (the abutments stand on
+      // the ground beyond the hole), and kept clear of the way's own ends
+      const runs = [];
+      for (let k = 0; k <= n; k++) {
+        if (!dip[k]) continue;
+        let j = k; while (j < n && dip[j + 1]) j++;
+        const a = Math.max(S[k] - PAD, 1), b = Math.min(S[j] + PAD, L - 1);
+        if (runs.length && a - runs[runs.length - 1][1] < 12) runs[runs.length - 1][1] = b; else if (b > a) runs.push([a, b]);
+        k = j;
+      }
+      if (!runs.length) { out.push(r); continue; }
+      // the way cut at those points: on the ground, on a bridge, on the ground...
+      const at = (s) => {
+        let i = 0; while (i < cum.length - 2 && cum[i + 1] < s) i++;
+        const t = clamp((s - cum[i]) / ((cum[i + 1] - cum[i]) || 1), 0, 1);
+        return [Math.round(lerp(f[2 * i], f[2 * i + 2], t)), Math.round(lerp(f[2 * i + 1], f[2 * i + 3], t))];
+      };
+      const piece = (s0, s1) => {
+        const g = [...at(s0)];
+        for (let i = 1; i < cum.length - 1; i++) if (cum[i] > s0 + 0.5 && cum[i] < s1 - 0.5) g.push(f[2 * i], f[2 * i + 1]);
+        g.push(...at(s1));
+        return g;
+      };
+      let s = 0;
+      for (const [a, b] of runs) {
+        out.push([fl, piece(s, a)], [fl | 4, piece(a, b)]);
+        s = b;
+      }
+      out.push([fl, piece(s, L)]);
+    }
+    map.rails = out.filter(([, f]) => f.length >= 4);
   },
   // ---------- railway bridges ----------
   // each its own deck from abutment to abutment, a point every ~2 m, lifted where it has to clear something
