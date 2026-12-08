@@ -64,6 +64,7 @@
     </span>
     <button id="plans-btn" title="Your plans: price them and build them">📐 Plans<span id="plans-n"></span></button>
     <button id="lines-btn" title="All your lines">📋 Lines</button>
+    <button id="map-btn" title="The network map: your lines as on a printed transit map, with the vehicles where they are now (M)">🗺 Map</button>
     <button id="fare-btn" title="Ticket price">🎫 <span id="fare-v"></span></button>
     <span id="save-state" class="save-state"></span>
     <button id="export-save" title="Download your progress as a file, to continue on another computer">💾 Save file</button>
@@ -157,6 +158,29 @@
     <div id="rp-foot" class="dim small"></div>
   </div>
 
+  <div id="netmap" hidden>
+    <header id="nm-head">
+      <span id="nm-city"></span>
+      <span id="nm-title"><b>Lines map</b><span id="nm-now"></span></span>
+      <span class="nm-stripe"></span>
+      <button id="nm-close" aria-label="Close" title="Close (M or Esc)">✕</button>
+    </header>
+    <canvas id="nm-canvas"></canvas>
+    <div id="nm-lines" class="nm-box"></div>
+    <div id="nm-legend" class="nm-box">
+      <div class="nm-sec">Legend</div>
+      <div><span class="nmb tram" style="background:#e0393e">2</span> Tram line</div>
+      <div><span class="nmb trolley" style="background:#2fae5a">21</span> Trolleybus line</div>
+      <div><span class="nmb bus" style="background:#1f6feb">31</span> Bus line</div>
+      <div><svg width="26" height="14"><path d="M1 7h24" stroke="#1f6feb" stroke-width="6"/><rect x="9" y="1" width="8" height="12" rx="4" fill="#fff" stroke="#1b2430" stroke-width="1.2"/></svg> Stop</div>
+      <div><svg width="26" height="14"><path d="M1 7h24" stroke="#1f6feb" stroke-width="6"/><rect x="9" y="1" width="8" height="12" rx="4" fill="#fff" stroke="#1b2430" stroke-width="2"/></svg> Terminus</div>
+      <div><svg width="26" height="14"><path d="M1 7h24" stroke="#1f6feb" stroke-width="6"/><path d="M10 4l4 3-4 3" stroke="#fff" stroke-width="1.5" fill="none"/></svg> One way only</div>
+      <div><svg width="26" height="14"><path d="M20 7L13 2.5A4.6 4.6 0 1 0 13 11.5Z" fill="#1f6feb" stroke="#1b2430" stroke-width="1.1"/><circle cx="12" cy="7" r="2.3" fill="#fff"/></svg> Vehicle now: white centre empty, solid full</div>
+    </div>
+    <div id="nm-zoom"><button id="nm-in" title="Zoom in">+</button><button id="nm-out" title="Zoom out">−</button><button id="nm-fit" title="Whole network">⤢</button></div>
+    <div id="nm-tip" hidden></div>
+  </div>
+
   <div id="plans-panel" class="side-panel" hidden>
     <div class="ph"><b>📐 Plans</b><button id="pp-close" aria-label="Close">✕</button></div>
     <div id="pp-body"></div>
@@ -218,6 +242,7 @@
 <script src="js/render.js"></script>
 <script src="js/game.js"></script>
 <script src="js/main.js"></script>
+<script src="js/netmap.js"></script>
 <script src="js/poles.js"></script>
 <script src="js/plans.js"></script>
 </body>

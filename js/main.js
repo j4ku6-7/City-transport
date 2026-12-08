@@ -308,6 +308,7 @@ const App = {
     this.bindLinePanel();
     this.bindPoles();
     this.bindPlans();
+    NetMap.init();
     this.bindRoutePanel();
     // the tools and side panels start below the top bar, however many rows it wraps to
     const bar = $('#topbar'), place = () => document.documentElement.style.setProperty('--below-top', `${Math.round(bar.getBoundingClientRect().bottom + 8)}px`);
@@ -377,6 +378,14 @@ const App = {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || $('#hud').hidden) return;
       const k = e.key.toLowerCase();
       if (k === 'shift') { this.shift = true; this.moved = true; return; }
+      if (k === 'm') { NetMap.toggle(); return; }
+      if (NetMap.open) {
+        // (over the map, only the keys for it and for time)
+        if (k === 'escape') NetMap.toggle(false);
+        else if (k === ' ') { this.setSpeed(this.speed === '0' ? (this.prevSpeed || '1') : '0'); e.preventDefault(); }
+        else if (k === 't') this.setSpeed(this.speed === 'real' ? '1' : 'real');
+        return;
+      }
       if (this.poleKey(e, k)) return;
       if (['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) { this.keys.add(k); e.preventDefault(); return; }
       if (k === ' ') { this.setSpeed(this.speed === '0' ? (this.prevSpeed || '1') : '0'); e.preventDefault(); }
@@ -1312,7 +1321,8 @@ const App = {
     this.updateCamera(dt);
     this.controls.update();
     if (this.moved || this.tool !== 'select' || this.draft) { this.moved = false; this.updateHover(); }
-    this.renderer.render(this.scene, this.camera);
+    // (the city isn't drawn while the network map covers it)
+    if (NetMap.open) NetMap.frame(); else this.renderer.render(this.scene, this.camera);
     if ((this.hudTimer -= dt) <= 0) { this.hudTimer = 0.25; this.updateHud(); }
     Labels.update(this.camera, innerWidth, innerHeight);
     if (Game.dayOver && !this.summaryShown && !Game.over) {
