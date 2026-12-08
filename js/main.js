@@ -330,7 +330,8 @@ const App = {
     const tex = new THREE.CanvasTexture(City.groundCanvas());
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     tex.encoding = THREE.sRGBEncoding !== undefined ? tex.encoding : tex.encoding;
-    scene.add(Terrain.buildMesh(tex), Terrain.buildSkirt(), City.buildRoads(), City.buildBuildings(), City.buildTrees());
+    Water.prepare(map);              // (before the streets: bridges keep their piers out of the river)
+    scene.add(Terrain.buildMesh(tex), Water.build(map.base || map.key), Terrain.buildSkirt(), City.buildRoads(), City.buildBuildings(), City.buildTrees());
     // a sharper patch of ground round the camera, repainted as it moves
     this.detail = { cv: document.createElement('canvas'), size: 1600, x0: null, z0: null, on: false };
     this.detail.cv.width = this.detail.cv.height = Math.min(2048, renderer.capabilities.maxTextureSize);
@@ -1523,6 +1524,7 @@ const App = {
     Lod.update(this.camera);
     this.drawPlans();
     this.lighting(dt);
+    Water.update(dt, this);
     this.updateCamera(dt);
     this.controls.update();
     if (this.moved || this.tool !== 'select' || this.draft) { this.moved = false; this.updateHover(); }

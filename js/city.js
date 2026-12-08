@@ -1189,9 +1189,16 @@ const City = {
     for (const kind of ['grass', 'forest', 'cemetery', 'park', 'pitch']) for (const [kk, ...rings] of m.green) if (kk === kind) poly(rings, GR[kind]);
     g.lineCap = 'round'; g.lineJoin = 'round';
     const line = (f) => { g.beginPath(); g.moveTo(f[0] / 10, f[1] / 10); for (let i = 2; i < f.length; i += 2) g.lineTo(f[i] / 10, f[i + 1] / 10); g.stroke(); };
-    g.strokeStyle = '#7ea9c9';
+    // the banks (gravel and earth a few metres wide), then the water's bed: the water itself is drawn over it (see
+    // Water), see-through at its edge, so the bed is dark and wet there
+    const outline = (rings) => { g.beginPath(); for (const r of rings) { g.moveTo(r[0] / 10, r[1] / 10); for (let i = 2; i < r.length; i += 2) g.lineTo(r[i] / 10, r[i + 1] / 10); g.closePath(); } g.stroke(); };
+    g.strokeStyle = '#9d9580';
+    for (const [w, f] of m.waterLines) { g.lineWidth = w + (w >= 10 ? 7 : 3); line(f); }
+    g.lineWidth = 7;
+    for (const [, ...rings] of m.water) outline(rings);
+    g.strokeStyle = '#4d6f72';
     for (const [w, f] of m.waterLines) { g.lineWidth = w; line(f); }
-    for (const [, ...rings] of m.water) poly(rings, '#7ea9c9');
+    for (const [, ...rings] of m.water) poly(rings, '#4d6f72');
     // railways
     // (not those up on bridges: the ground under them is what they cross)
     // (the bed: the tracks themselves are built on it, see buildRoads)

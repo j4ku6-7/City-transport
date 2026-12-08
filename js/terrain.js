@@ -376,7 +376,7 @@ const Terrain = {
       }
       // the finest built level up to the one wanted (a coarser one till the finer is ready)
       let l = want; while (!t.geo[l]) l--;
-      if (l !== t.level) { t.level = l; t.mesh.geometry = t.geo[l]; if (t.over) t.over.geometry = t.geo[l]; }
+      if (l !== t.level) { t.level = l; t.mesh.geometry = t.geo[l]; if (t.over) t.over.geometry = t.geo[l]; if (t.water) t.water.geometry = t.geo[l]; }
       // let go of detail well out of range (a little past where it's wanted, so it isn't rebuilt back and forth)
       for (let v = 1; v <= 4; v++) if (t.geo[v] && l < v && d > this.LEVELS[v] * 1.4) { t.geo[v].dispose(); t.geo[v] = null; }
     }
