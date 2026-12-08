@@ -1235,16 +1235,16 @@ const City = {
     // top and runs straight through; under them all the verges, so that a verge never covers another street
     // (and by tile, so the distant ones can be left out: see Lod)
     const tiles = new Map(), layer = () => ({ P: [], C: [], I: [], G: [] });
-    let RANKS, M, B, SH;
+    let RANKS, M, B, SH, RL;
     const useTile = (x, z) => {
       const k = Lod.tileOf(x, z);
       let t = tiles.get(k);
-      if (!t) tiles.set(k, t = { R: [layer(), layer(), layer(), layer(), layer()], S: layer(), M: { P: [], I: [] } });
-      RANKS = t.R; M = t.M; SH = t.S; B = RANKS[0];            // M: lane markings, SH: verges
+      if (!t) tiles.set(k, t = { R: [layer(), layer(), layer(), layer(), layer()], S: layer(), M: { P: [], I: [] }, L: { P: [], U: [], I: [] } });
+      RANKS = t.R; M = t.M; SH = t.S; RL = t.L; B = RANKS[0];   // M: lane markings, SH: verges, RL: railings
     };
     useTile(0, 0);
     const rank = (cls) => (cls <= 3 ? 4 : cls <= 6 ? 3 : cls === 9 || cls === 10 ? 2 : cls === 7 ? 1 : 0);
-    const piers = [];
+    const boxes = [], cols = [], tapers = [];       // piers and posts, instanced: [x, y, z, height, angle, across, along, colour]
     const col = new THREE.Color();
     // g: the vertex lies on the ground, and takes the ground's normal (the same for every piece over that spot)
     const push = (x, y, z, g = 0) => { B.P.push(x, y, z); B.C.push(col.r, col.g, col.b); B.G.push(g); };
@@ -1541,19 +1541,170 @@ const City = {
       }
       return gaps.length >= 2 ? gaps.sort((a, b) => a - b)[gaps.length >> 1] : null;
     };
-    // a bridge's structure under a deck of half-width `half`: slab sides and underside, parapets, piers
-    const bridge = (pts, half, top, sides = [true, true], span = [-half, half]) => {
-      flatStrip(pts, span[0], span[1], top - 1.3, CONCRETE, true);
-      if (sides[0]) wall(pts, span[0], top - 1.3, top + 1.0, CONCRETE);
-      if (sides[1]) wall(pts, span[1], top - 1.3, top + 1.0, CONCRETE);
-      let acc = 0, next = 14;
-      const total = pts.reduce((a, p, i) => a + (i ? Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z) : 0), 0);
-      for (let i = 1; i < pts.length; i++) {
-        acc += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
-        if (acc < next || acc > total - 10) continue;
-        next = acc + 28;
-        const p = pts[i], g = Terrain.height(p.x, p.z), h = p.y + top - 1.3 - g;
-        if (h > 2.5) { const [rx, rz] = norm(pts, i); piers.push([p.x, g - 1, p.z, h + 1, Math.atan2(-rz, rx), half * 1.6]); }
+    // ---- bridges, built as real ones are ----
+    // The deck's edge is a concrete fascia with a kerb and a see-through steel railing (stone bridges: a stone
+    // parapet). Under it, piers chosen by height: round columns under a crossbeam for a low deck, tall tapering wall
+    // piers for a high one (and for railways), rounded cutwater piers standing in a wide river; the spans get longer
+    // the higher the deck. Piers never stand in a narrow river, nor on a street or a railway below. A high crossing
+    // of a river (not a motorway: those are girders on piers) is an arch: open concrete ribs with posts up to the deck
+    // for a wide span, a solid sandstone arch with spandrel walls for a shorter one.
+    const ARCH = 0xa6a095, STONE = 0xb7a98f, STONE_RING = 0x9d8f76, CAP = 0xb4afa5;
+    const cumOf = (pts) => { const c = [0]; for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z)); return c; };
+    const along = (pts, cum, s) => {
+      let i = 1; while (i < pts.length - 1 && cum[i] < s) i++;
+      const a = pts[i - 1], b = pts[i], t = clamp((s - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1), 0, 1), l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      return { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t), rx: -(b.z - a.z) / l, rz: (b.x - a.x) / l };
+    };
+    // a vertical face at offset o, from heights lo[i] to hi[i], seen from both sides
+    const face = (pts, o, lo, hi, hex) => {
+      col.setHex(hex);
+      const base = B.P.length / 3;
+      for (let f = 0; f < 2; f++) pts.forEach((p, i) => { const [rx, rz] = norm(pts, i), x = p.x + rx * o, z = p.z + rz * o; push(x, hi[i], z); push(x, lo[i], z); });
+      const back = base + 2 * pts.length;
+      for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i, j = back + 2 * i; B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, j, j + 2, j + 1, j + 1, j + 2, j + 3); }
+    };
+    // a see-through railing at offset o, y1 to y2 above the points (a strip with the railing's picture: railMat)
+    const railing = (pts, o, y1, y2) => {
+      const base = RL.P.length / 3;
+      let u = 0;
+      pts.forEach((p, i) => {
+        if (i) u += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+        const [rx, rz] = norm(pts, i), x = p.x + rx * o, z = p.z + rz * o;
+        RL.P.push(x, p.y + y2, z, x, p.y + y1, z); RL.U.push(u, 1, u, 0);
+      });
+      for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i; RL.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+    };
+    // where a pier can't stand: on a street, a railway or a tram track below
+    const OB = this.obstacleIndex();
+    const onSomething = (x, z) => {
+      const ne = this.nearestEdge(x, z, 16, (e) => !e.bridge && !e.tunnel);
+      if (ne && ne.d < ne.e.width / 2 + 2) return true;
+      for (const sg of OB.grid.get(Math.floor(x / OB.G) * 100000 + Math.floor(z / OB.G)) || []) {
+        if (sg.kind !== 'rail' && sg.kind !== 'tram') continue;
+        const ex = sg.bx - sg.ax, ez = sg.bz - sg.az, t = clamp(((x - sg.ax) * ex + (z - sg.az) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
+        if (Math.hypot(sg.ax + ex * t - x, sg.az + ez * t - z) < sg.half + 1) return true;
+      }
+      return false;
+    };
+    const wet = (x, z) => (typeof Water !== 'undefined' ? Water.at(x, z) : 0);
+    // the arch, if the deck is one: where it springs from the banks (s0, s1, at heights y0, y1) and its crown
+    const archOf = (pts, cum, top, opt) => {
+      if (opt.cls !== undefined && opt.cls <= 1) return null;
+      let i0 = -1, i1 = -1;
+      pts.forEach((p, i) => { if (wet(p.x, p.z)) { if (i0 < 0) i0 = i; i1 = i; } });
+      if (i0 < 0) return null;
+      let yw = Infinity;
+      for (let i = i0; i <= i1; i++) yw = Math.min(yw, gy(pts[i].x, pts[i].z));
+      const under = (i) => pts[i].y + top - 1.3, rise = under((i0 + i1) >> 1) - yw;
+      if (rise < 10) return null;
+      // (it springs where the banks have come a third of the way up to the deck)
+      const lvl = yw + rise * 0.33;
+      let a = i0, b = i1;
+      while (a > 0 && gy(pts[a].x, pts[a].z) < lvl) a--;
+      while (b < pts.length - 1 && gy(pts[b].x, pts[b].z) < lvl) b++;
+      // (exactly where the bank crosses that level, between the last point below it and the first above: on a
+      // steep bank the first point above can already be most of the way up to the deck)
+      const spring = (i, j) => {
+        const gi = gy(pts[i].x, pts[i].z), gj = gy(pts[j].x, pts[j].z);
+        const s = gi < lvl || i === j ? cum[i] : lerp(cum[i], cum[j], (gi - lvl) / (gi - gj || 1));
+        return [s, Math.min(gi < lvl ? gi : lvl, along(pts, cum, s).y + top - 1.3 - 5)];
+      };
+      const [s0, y0] = spring(a, Math.min(a + 1, i0)), [s1, y1] = spring(b, Math.max(b - 1, i1)), span = s1 - s0;
+      if (span < 16 || span > 175) return null;
+      const crown = along(pts, cum, (s0 + s1) / 2).y + top - 1.3 - (span < 60 ? 1.0 : 0.2);
+      if (crown - Math.max(y0, y1) < 6) return null;
+      const masonry = span < 60;
+      return { s0, s1, y0, y1, masonry, y: (s) => {
+        const t = clamp((s - s0) / span, 0, 1), base = lerp(y0, y1, t), up = 1 - (2 * t - 1) * (2 * t - 1);
+        return base + (crown - lerp(y0, y1, 0.5)) * (masonry ? Math.sqrt(up) : up);
+      } };
+    };
+    // a bridge's structure under a deck of half-width `half` (its top `top` above the points): the slab, its
+    // edges, the arch if it has one, and the piers. sides: which edges are free (not against another deck), lat:
+    // how far the structure reaches either side. opt: { kind: 'road' | 'tram' | 'rail', cls }
+    const bridge = (pts, half, top, sides = [true, true], lat = [-half, half], opt = {}) => {
+      const cum = cumOf(pts), L = cum[cum.length - 1], A = L > 30 ? archOf(pts, cum, top, opt) : null;
+      const stone = !!(A && A.masonry), EDGE = stone ? STONE : CONCRETE;
+      flatStrip(pts, lat[0], lat[1], top - 1.3, EDGE, true);
+      // the edges: a fascia beam, a kerb on it and the railing (a stone bridge: its parapet)
+      for (const k of [0, 1]) {
+        if (!sides[k]) continue;
+        const o = lat[k], inw = k ? -1 : 1;
+        if (stone) { wall(pts, o, top - 1.45, top + 1.0, STONE); flatStrip(pts, Math.min(o, o + inw * 0.45), Math.max(o, o + inw * 0.45), top + 1.0, CAP); continue; }
+        wall(pts, o, top - 1.45, top + 0.3, CONCRETE);
+        flatStrip(pts, Math.min(o, o + inw * 0.4), Math.max(o, o + inw * 0.4), top + 0.3, CAP);
+        wall(pts, o + inw * 0.4, top, top + 0.3, CAP);
+        railing(pts, o + inw * 0.18, top + 0.3, top + 1.2);
+      }
+      const wide = lat[1] - lat[0], mid = (lat[0] + lat[1]) / 2;
+      if (A) {
+        const span = A.s1 - A.s0, n = Math.max(8, Math.ceil(span / 2)), ap = [];
+        for (let k = 0; k <= n; k++) { const sk = A.s0 + span * k / n, q = along(pts, cum, sk); ap.push({ x: q.x, z: q.z, y: A.y(sk) }); }
+        if (A.masonry) {
+          // the barrel underneath, the walls either side up to the deck, and the ring of arch stones on them
+          flatStrip(ap, lat[0], lat[1], 0, STONE, true);
+          const deckUnder = ap.map((p, k) => along(pts, cum, A.s0 + span * k / n).y + top - 1.3);
+          for (const k of [0, 1]) {
+            const o = lat[k], out = k ? 1 : -1;
+            face(ap, o, ap.map((p) => p.y), deckUnder, STONE);
+            face(ap, o + out * 0.12, ap.map((p) => p.y), ap.map((p, j) => Math.min(p.y + 1.3, deckUnder[j])), STONE_RING);
+          }
+        } else {
+          // two ribs under the deck's edges, and posts from them up to the deck
+          const dr = clamp(span / 45, 1.3, 2.6), ribs = [lat[0] + 1.0, lat[1] - 1.0];
+          for (const o of ribs) {
+            flatStrip(ap, o - 0.65, o + 0.65, 0, ARCH);
+            flatStrip(ap, o - 0.65, o + 0.65, -dr, ARCH, true);
+            wall(ap, o - 0.65, -dr, 0, ARCH); wall(ap, o + 0.65, -dr, 0, ARCH);
+          }
+          const np = Math.max(2, Math.round(span / 6.5));
+          for (let k = 1; k < np; k++) {
+            const sk = A.s0 + span * k / np, q = along(pts, cum, sk), y = A.y(sk), gap = q.y + top - 1.3 - y;
+            if (gap < 0.5) continue;
+            const ang = Math.atan2(-q.rz, q.rx);
+            for (const o of ribs) boxes.push([q.x + q.rx * o, y - 0.3, q.z + q.rz * o, gap + 0.3, ang, 0.8, 0.8, ARCH]);
+            boxes.push([q.x + q.rx * mid, y + gap - 0.7, q.z + q.rz * mid, 0.7, ang, wide - 2, 0.6, ARCH]);     // (a crossbeam)
+          }
+        }
+        // heavy piers where the arch springs
+        for (const sk of [A.s0, A.s1]) {
+          const q = along(pts, cum, sk), g = gy(q.x + q.rx * mid, q.z + q.rz * mid), h = q.y + top - 1.3 - g;
+          if (h > 2) tapers.push([q.x + q.rx * mid, g - 1.5, q.z + q.rz * mid, h + 1.5, Math.atan2(-q.rz, q.rx), wide + 0.6, clamp(h * 0.12, 2.5, 6), EDGE]);
+        }
+      }
+      // the piers: spans the longer the higher the deck; between the ends (and the arch's springs), evenly spaced,
+      // each moved a little if it would stand in the water or on something
+      let maxH = 0;
+      for (const p of pts) maxH = Math.max(maxH, p.y + top - 1.3 - gy(p.x, p.z));
+      if (maxH < 2.5) return;
+      let wetLen = 0;
+      for (let i = 1; i < pts.length; i++) if (wet(pts[i].x, pts[i].z)) wetLen += cum[i] - cum[i - 1];
+      const step = clamp(16 + maxH * 0.8, 20, 50), runs = A ? [[0, A.s0], [A.s1, L]] : [[0, L]];
+      for (const [r0, r1] of runs) {
+        const n = Math.round((r1 - r0) / step);
+        for (let k = 1; k < n; k++) {
+          for (const shift of [0, 3, -3, 6, -6, 9, -9, 12, -12]) {
+            const sk = r0 + (r1 - r0) * k / n + shift;
+            if (sk < r0 + 6 || sk > r1 - 6 || sk < 8 || sk > L - 8) continue;
+            const q = along(pts, cum, sk), cx = q.x + q.rx * mid, cz = q.z + q.rz * mid, g = gy(cx, cz), h = q.y + top - 1.3 - g;
+            if (h < 2.5) break;                                       // (low enough to stand on the ground: none needed)
+            const inWater = !!wet(cx, cz) || !!wet(q.x + q.rx * lat[0], q.z + q.rz * lat[0]) || !!wet(q.x + q.rx * lat[1], q.z + q.rz * lat[1]);
+            if (inWater && (wetLen < 70 || Water.bankDist(cx, cz) < 6)) continue;
+            if ([lat[0] * 0.8, 0, lat[1] * 0.8].some((o) => onSomething(q.x + q.rx * (mid + o), q.z + q.rz * (mid + o)))) continue;
+            const ang = Math.atan2(-q.rz, q.rx);
+            if (inWater) cols.push([cx, g - 3, cz, h + 3, ang, wide * 0.72, 2.6, EDGE]);
+            else if (opt.kind === 'rail' || stone || h >= 16) tapers.push([cx, g - 1, cz, h + 1, ang, Math.min(wide * 0.72, 11), clamp(1.4 + h * 0.05, 1.6, 4.5), EDGE]);
+            else {
+              const nc = wide > 17 ? 3 : wide > 8.5 ? 2 : 1, d = clamp(0.85 + h * 0.035, 0.9, 1.6);
+              for (let c = 0; c < nc; c++) {
+                const o = mid + (nc === 1 ? 0 : (c / (nc - 1) - 0.5) * wide * 0.62);
+                cols.push([q.x + q.rx * o, g - 1, q.z + q.rz * o, h, ang, d, d, CONCRETE]);
+              }
+              boxes.push([cx, g + h - 1.1, cz, 1.1, ang, wide * 0.86, 1.6, CONCRETE]);       // the crossbeam they carry
+            }
+            break;
+          }
+        }
       }
     };
 
@@ -1603,7 +1754,7 @@ const City = {
       }
       if (e.bridge) {
         const h = w + (hasPavement(e) ? 2.2 : 1), g0 = besideDeck(e, -1), g1 = besideDeck(e, 1), dp = dense(e);
-        B = RANKS[0]; bridge(dp, h, L + 0.15, [g0 === null, g1 === null], [-h - (g0 || 0) / 2, h + (g1 || 0) / 2]);
+        B = RANKS[0]; bridge(dp, h, L + 0.15, [g0 === null, g1 === null], [-h - (g0 || 0) / 2, h + (g1 || 0) / 2], { kind: 'road', cls: e.cls });
         // the gap to the deck beside it, closed (half from each side)
         B = RANKS[rank(e.cls)];
         if (g0) flatStrip(dp, -h - g0 / 2 - 0.05, -h, L, PAVING);
@@ -1637,7 +1788,7 @@ const City = {
         const run = all.slice(Math.max(0, i - 1), Math.min(all.length, j + 1));
         if (run.length >= 2) {
           const m = run[run.length >> 1], [rx, rz] = norm(run, run.length >> 1);
-          bridge(run, 1.7, 0.2, [-1, 1].map((sd) => !otherTrack(t, m.x + rx * sd * 3.3, m.z + rz * sd * 3.3)));
+          bridge(run, 1.7, 0.2, [-1, 1].map((sd) => !otherTrack(t, m.x + rx * sd * 3.3, m.z + rz * sd * 3.3)), undefined, { kind: 'tram' });
         }
         i = j;
       }
@@ -1662,7 +1813,7 @@ const City = {
       useTile(m.x, m.z); B = RANKS[0];
       const nl = neighbour(t, m, rx, rz, -1), nr = neighbour(t, m, rx, rz, 1);
       const span = [nl ? -nl / 2 : -2.4, nr ? nr / 2 : 2.4];
-      bridge(pts, 2.4, 0.3, [!nl, !nr], span);
+      bridge(pts, 2.4, 0.3, [!nl, !nr], span, { kind: 'rail' });
       flatStrip(pts, span[0], span[1], 0.3, BALLAST);
       for (const o of [-0.75, 0.68]) flatStrip(pts, o, o + 0.07, 0.45, STEEL);
     }
@@ -1742,10 +1893,18 @@ const City = {
     const rankMat = [0, 1, 2, 3, 4].map((r) => new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-2 - r, -4 - 2 * r) }));
     const vergeMat = new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-1.5, -3) });
     const markMat = new THREE.MeshLambertMaterial({ color: 0xe8e6df, ...off(-8, -16) });
+    // the railing's picture: a handrail, a lower rail and balusters, see-through between them
+    const rc = document.createElement('canvas'); rc.width = rc.height = 64;
+    { const g = rc.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 64, 7); g.fillRect(0, 50, 64, 4); g.fillRect(0, 60, 64, 4);
+      for (let x = 2; x < 64; x += 13) g.fillRect(x, 0, 3, 64); g.fillRect(0, 0, 5, 64); }
+    const railTex = new THREE.CanvasTexture(rc);
+    railTex.wrapS = THREE.RepeatWrapping; railTex.anisotropy = 4;
+    const railMat = new THREE.MeshLambertMaterial({ color: 0x575c61, map: railTex, alphaTest: 0.45, side: THREE.DoubleSide });
     for (const [k, t] of tiles) {
       const c = Lod.tileCentre(k), tg = new THREE.Group();
       if (t.S.P.length) tg.add(new THREE.Mesh(geo(t.S.P, t.S.C, t.S.I, t.S.G), vergeMat));
       t.R.forEach((R, r) => { if (R.P.length) tg.add(new THREE.Mesh(geo(R.P, R.C, R.I, R.G), rankMat[r])); });
+      if (t.L.P.length) { const g = geo(t.L.P, null, t.L.I); g.setAttribute('uv', new THREE.Float32BufferAttribute(t.L.U, 2)); tg.add(new THREE.Mesh(g, railMat)); }
       if (!tg.children.length) continue;
       grp.add(tg); Lod.add(tg, c.x, c.z, this.ROADS_NEAR);           // streets in full near by ...
     }
@@ -1759,10 +1918,19 @@ const City = {
       const c = Lod.tileCentre(k);
       if (t.M.P.length) { const mk = new THREE.Mesh(geo(t.M.P, null, t.M.I), markMat); grp.add(mk); Lod.add(mk, c.x, c.z, 1500); }
     }
-    if (piers.length) {
-      const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshLambertMaterial({ color: CONCRETE }), piers.length);
-      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
-      piers.forEach(([x, y, z, h, ang, wd], k) => { q.setFromAxisAngle(Y, ang); m4.compose(v.set(x, y, z), q, sc.set(wd, h, 1.4)); im.setMatrixAt(k, m4); });
+    // piers and posts: round (columns, and cutwater piers in a river), boxes (crossbeams, posts) and tapering walls
+    const taper = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), tp = taper.attributes.position;
+    for (let v = 0; v < tp.count; v++) if (tp.getY(v) > 0.5) { tp.setX(v, tp.getX(v) * 0.84); tp.setZ(v, tp.getZ(v) * 0.8); }
+    taper.computeVertexNormals();
+    const kinds = [[boxes, new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)], [cols, new THREE.CylinderGeometry(0.5, 0.5, 1, 14).translate(0, 0.5, 0)], [tapers, taper]];
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
+    for (const [list, g] of kinds) {
+      if (!list.length) continue;
+      const im = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ color: 0xffffff }), list.length);
+      list.forEach(([x, y, z, h, ang, a, b, hex], k) => {
+        q.setFromAxisAngle(Y, ang); m4.compose(v.set(x, y, z), q, sc.set(a, h, b)); im.setMatrixAt(k, m4);
+        im.setColorAt(k, col.setHex(hex));
+      });
       grp.add(im);
     }
     grp.name = 'roads';
