@@ -58,6 +58,7 @@ const Game = {
     this.warned = new Map();
     Net.reset();
     if (typeof Plans !== 'undefined') Plans.reset();
+    if (typeof Trains !== 'undefined') Trains.init(map);
     this.prepareDemand();
     this.stats = this.newStats();
     this.tables = null; this.tableVersion = -1; this.tableHour = -1;
@@ -65,7 +66,8 @@ const Game = {
 
   newStats() {
     return { trips: 0, pt: 0, car: 0, walk: 0, riders: 0, boardings: 0, fares: 0, subsidy: 0, drivers: 0, energy: 0, upkeep: 0, bought: 0, built: 0, sold: 0,
-             happySum: 0, happyN: 0, gaveUp: 0, leftBehind: 0, waitSum: 0, waitN: 0, xfers: 0, crowded: 0, slow: 0, coverage: 0, repStart: this.rep };
+             happySum: 0, happyN: 0, gaveUp: 0, leftBehind: 0, waitSum: 0, waitN: 0, xfers: 0, crowded: 0, slow: 0, coverage: 0, repStart: this.rep,
+             trainIn: 0, trainOut: 0 };
   },
 
   // origin and destination samplers for every purpose
@@ -271,11 +273,24 @@ const Game = {
     return City.blds[City.zones[zone].b[sampleCdf(cdf, this.rand())]];
   },
 
-  trip(p) {
+  // a train has come in at station k with n people for the town on it: off they go
+  trainArrival(k, n) {
+    const p = this.purposes && this.purposes.find((q) => q.station === 'in');
+    if (!p) return;
+    this.stats.trainIn += n;
+    for (let i = 0; i < n; i++) this.trip(p, k);
+  },
+  trainDeparture(k, n) { this.stats.trainOut += n; },
+
+  // a trip starts (at: the station someone arriving by train got off at)
+  trip(p, at) {
     const R = this.rand;
-    let ox, oz, oz2, dz2, dx, dzz;
+    let ox, oz, oz2, dz2, dx, dzz, si = -1;
     if (p.station === 'in') {
-      const s = City.stations[sampleCdf(p.stationCdf, R())];
+      si = at !== undefined ? at : sampleCdf(p.stationCdf, R());
+      // (where trains call, people arrive with the next one)
+      if (at === undefined && typeof Trains !== 'undefined' && Trains.hold(si)) return;
+      const s = City.stations[si];
       ox = s.x; oz = s.z;
       const dz = sampleCdf(p.dest, R()), b = this.pickB(R() < 0.5 ? 'jobs' : 'shopvisit', dz) || this.pickB('jobs', dz) || this.pickB('shopvisit', dz) || this.pickB('tour', dz);
       if (!b) return;
@@ -283,7 +298,8 @@ const Game = {
     } else if (p.station === 'out') {
       const o = sampleCdf(p.origin, R()), b = this.pickB('jobs', o) || this.pickB('shopvisit', o) || this.pickB('tour', o);
       if (!b) return;
-      const s = City.stations[sampleCdf(p.stationCdf, R())];
+      si = sampleCdf(p.stationCdf, R());
+      const s = City.stations[si];
       ox = b.x; oz = b.z; dx = s.x; dzz = s.z; dz2 = s.zone; oz2 = o;
     } else {
       const o = sampleCdf(p.origin, R()), cdf = p.dest[o];
@@ -319,6 +335,8 @@ const Game = {
     const m = Math.max(uWalk, uCar, uPt);
     const eW = Math.exp(BETA * (uWalk - m)), eC = Math.exp(BETA * (uCar - m)), eP = Math.exp(BETA * (uPt - m));
     const r = R() * (eW + eC + eP);
+    // (leaving by train: at the station when they'd get there, by whichever way they go)
+    if (p.station === 'out' && typeof Trains !== 'undefined') Trains.toStation(si, this.time + (r < eP ? pt : r < eP + eC ? carT : walkT));
     if (r < eP) {
       this.stats.pt++;
       const st = this.stopArr[from], acc = Math.hypot(st.x - ox, st.z - oz) * 1.25 / WALK;
@@ -475,6 +493,7 @@ const Game = {
     const hourKey = Math.floor(this.time / 3600) + (this.isPeak() ? 100 : 0);
     if (!this.tables || this.tableVersion !== Net.version || this.tableHour !== hourKey) this.rebuildTables();
     this.generate(dt);
+    if (typeof Trains !== 'undefined') Trains.step(dt, this.time);
     this.releasePending();
     for (const line of Net.lines) {
       Line.update(line, dt);

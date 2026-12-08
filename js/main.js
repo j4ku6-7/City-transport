@@ -348,11 +348,13 @@ const App = {
       const it = Labels.add(esc(p.name), 'place' + (big ? '' : ' square'), { x: p.x, y: Terrain.height(p.x, p.z) + 25, z: p.z });
       it.kind = p.kind; this.placeLabels.push(it);
     }
-    for (const s of City.stations) if (s.major) Labels.add(`🚆 ${esc(s.name)}`, 'station', { x: s.x, y: Terrain.height(s.x, s.z) + 18, z: s.z });
+    this.stationLabels = [];
+    City.stations.forEach((s, k) => { if (s.major) this.stationLabels.push([k, Labels.add(`🚆 ${esc(s.name)}`, 'station', { x: s.x, y: Terrain.height(s.x, s.z) + 18, z: s.z })]); });
 
     Game.init(map);
     Render.init(scene);
     Traffic.init(scene);
+    Trains.build(scene);
     if (save) Game.restore(save);
     this.stopLabels = new Map();
 
@@ -1518,6 +1520,7 @@ const App = {
     Render.rebuild();
     Render.drawLines(clamp(this.camDist() / 320, 2.2, 22));
     Render.updateVehicles();
+    Trains.draw();
     Render.updatePeople(dt);
     this.drawDemand();
     this.updateDetail();
@@ -1531,7 +1534,10 @@ const App = {
     Traffic.update(Game.time - t0, this.camera, this.controls.target, this.camDist());
     // (the city isn't drawn while the network map covers it)
     if (NetMap.open) NetMap.frame(); else this.renderer.render(this.scene, this.camera);
-    if ((this.hudTimer -= dt) <= 0) { this.hudTimer = 0.25; this.updateHud(); }
+    if ((this.hudTimer -= dt) <= 0) {
+      this.hudTimer = 0.25; this.updateHud();
+      for (const [k, it] of this.stationLabels) it.set(Trains.label(k, Game.time));
+    }
     Labels.update(this.camera, innerWidth, innerHeight);
     if (Game.dayOver && !this.summaryShown && !Game.over) {
       this.summaryShown = true;

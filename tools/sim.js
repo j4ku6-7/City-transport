@@ -12,7 +12,7 @@ ctx.window = ctx; ctx.globalThis = ctx;
 vm.createContext(ctx);
 const load = (f) => vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
 load(`data/${city}.js`);
-for (const f of ['js/util.js', 'js/terrain.js', 'js/city.js', 'js/signals.js', 'js/overhead.js', 'js/transit.js', 'js/game.js']) load(f);
+for (const f of ['js/util.js', 'js/terrain.js', 'js/city.js', 'js/trains.js', 'js/signals.js', 'js/overhead.js', 'js/transit.js', 'js/game.js']) load(f);
 vm.runInContext(`
   var Render = { removeVehicle() {}, recolor() {} };
   var UI = { toast(m) { if (globalThis.VERBOSE) console.log('  toast:', m.replace(/<[^>]+>/g, '')); } };
@@ -28,6 +28,13 @@ const out = vm.runInContext(`(() => {
   t0 = Date.now();
   Game.init(map);
   console.log('  demand prepared in ' + (Date.now() - t0) + ' ms; trips per day: ' + Game.purposes.map((p) => p.key + ' ' + Math.round(p.total)).join(', '));
+  if (Trains.stats) {
+    const st = City.stations;
+    console.log('  trains: ' + Trains.services.length + ' services, ' + Trains.deps.length + ' departures a day (railway graph ' + Trains.stats.vertices + ' points, ' + Trains.stats.exits + ' ways in, ' + Trains.stats.ms + ' ms); main station ' + st[Trains.main].name);
+    for (const s of Trains.services) console.log('    ' + s.type + ' ' + s.name + (s.turn ? ' (turns back)' : '') + ': ' + s.dirs.map((d) => (d.geo.L / 1000).toFixed(1) + ' km, ' + (d.run ? Math.round(d.run / 60) + ' min' : 'same train') + ', stops ' + d.stops.map((x) => st[x.k].name + '@' + (d.times[x.k === undefined ? 0 : d.stops.indexOf(x)] !== undefined ? Math.round(d.times[d.stops.indexOf(x)] / 60) : '?')).join(', ')).join(' | '));
+    const un = st.filter((s, k) => !Trains.served[k]).map((s) => s.name);
+    if (un.length) console.log('    no trains at: ' + un.join(', '));
+  } else console.log('  trains: none');
   // a few lines across the densest zones: stops every ~400 m along straight-ish routes
   const Z = [...City.zones].sort((a, b) => b.size - a.size);
   const spot = (x, z, mode) => { const ne = City.nearestEdge(x, z, 400, (e) => mode === 'tram' ? e.mainTram && Net.has.track(e) : e.mainRoad); if (ne) { x = ne.x; z = ne.z; } const s = Net.stopSpot(x, z, mode); return s.ok ? s : (s.stop || null); };
@@ -67,6 +74,7 @@ const out = vm.runInContext(`(() => {
       ' | riders ' + S.riders + ', boardings ' + S.boardings + ', gave up ' + S.gaveUp + ', left behind ' + S.leftBehind +
       ' | wait ' + Math.round(S.waitN ? S.waitSum / S.waitN : 0) + ' s, happy ' + Math.round(S.happy || 0) + ', coverage ' + Math.round(S.coverage * 100) + '%, rep ' + Math.round(S.repEnd) +
       ' | income ' + Math.round(S.income) + ' (fares ' + Math.round(S.fares) + '), drivers ' + Math.round(S.drivers) + ', energy ' + Math.round(S.energy) + ', upkeep ' + Math.round(S.upkeep) + ' → profit ' + Math.round(S.income - S.costs) + ', bank ' + Math.round(Game.money));
+    if (Trains.services.length) console.log('   trains: ' + S.trainIn + ' came in, ' + S.trainOut + ' left; still waiting ' + Trains.out.reduce((a, q) => a + q.length, 0) + ', still to come ' + Trains.bank.reduce((a, n) => a + n, 0) + ', on the map now ' + Trains.trains.length);
     for (const l of Net.lines) console.log('   line ' + l.name + ': riders ' + l.stats.riders + ', load ' + Math.round(100 * l.stats.loadSum / Math.max(1, l.stats.loadN)) + '%, full ' + l.stats.full + ', km ' + Math.round(l.stats.km) + ', profit ' + Math.round(l.stats.revenue - l.stats.cost));
     if (Game.over) { console.log('GAME OVER: ' + Game.over); break; }
     const save = JSON.stringify(Game.serialize());
