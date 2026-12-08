@@ -43,7 +43,7 @@ const City = {
       return e;
     });
     // earth ramps up to the bridges, then the heights again on top of them, then the bridge decks
-    this._obst = null;
+    this._obst = null; this._bed = null;
     this.indexEdges();
     // measured ground already has the real embankments; only coarse elevation data needs them made up
     if (!Terrain.measured && this.embankments()) {
@@ -55,6 +55,11 @@ const City = {
     this.indexEdges();
     this.shapeBridges();
     this.indexEdges();
+    // the railway on the ground now the streets have shaped it: a hole one dug (a street passing under the track)
+    // bridged, then the track's bed graded smooth
+    this.bridgeDips(map);
+    this.gradeRails();
+    this.tunnelMouths();
     this.loadTrams();
     this.baseEdges = this.edges.length;          // (the save stamp counts only these: see Game.dataStamp)
     this.fillTrackGaps();
@@ -176,6 +181,45 @@ const City = {
       return { R, x0, z0, x1, z1 };
     });
     return (this._obst = { G, grid, polys });
+  },
+  // the fine ground points on the bed of a railway track on the ground (within its half-width and a metre more):
+  // the ground there is the track's, and nothing built beside it (a ramp's embankment, a street eased into the
+  // ground around it) piles earth onto it. A set of fine point ids, made once
+  trackBed() {
+    if (this._bed) return this._bed;
+    const T = Terrain, fc = T.cell / T.F, bits = new Uint8Array(Math.ceil(T.fnx * T.fnz / 8)), O = this.obstacleIndex(), done = new Set();
+    for (const l of O.grid.values()) for (const sg of l) {
+      if (sg.kind !== 'rail' || done.has(sg)) continue;
+      done.add(sg);
+      // (a piece of 5 m at a time: a long diagonal one's box would be mostly far from it)
+      const R = sg.half + 1, len = Math.hypot(sg.bx - sg.ax, sg.bz - sg.az), np = Math.max(1, Math.ceil(len / 5));
+      if (Math.max(sg.ax, sg.bx) < -R || Math.min(sg.ax, sg.bx) > T.W + R || Math.max(sg.az, sg.bz) < -R || Math.min(sg.az, sg.bz) > T.D + R) continue;   // (off the map)
+      for (let p = 0; p < np; p++) {
+        const ax = lerp(sg.ax, sg.bx, p / np), az = lerp(sg.az, sg.bz, p / np), bx = lerp(sg.ax, sg.bx, (p + 1) / np), bz = lerp(sg.az, sg.bz, (p + 1) / np);
+        const ex = bx - ax, ez = bz - az, L2 = ex * ex + ez * ez || 1e-9;
+        const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - R) / fc)), i1 = Math.min(T.fnx - 1, Math.ceil((Math.max(ax, bx) + R) / fc));
+        const j0 = Math.max(0, Math.floor((Math.min(az, bz) - R) / fc)), j1 = Math.min(T.fnz - 1, Math.ceil((Math.max(az, bz) + R) / fc));
+        for (let fj = j0; fj <= j1; fj++) for (let fi = i0; fi <= i1; fi++) {
+          const x = fi * fc, z = fj * fc, t = clamp(((x - ax) * ex + (z - az) * ez) / L2, 0, 1), dx = ax + ex * t - x, dz = az + ez * t - z;
+          if (dx * dx + dz * dz <= R * R) { const id = fj * T.fnx + fi; bits[id >> 3] |= 1 << (id & 7); }
+        }
+      }
+    }
+    return (this._bed = { has: (id) => (bits[id >> 3] & (1 << (id & 7))) !== 0 });
+  },
+  // whether the railway nearest (x, z) on the ground runs along direction (dx, dz) (within ~35°), not across it
+  railAlong(x, z, dx, dz) {
+    const O = this.obstacleIndex(), gi = Math.floor(x / O.G), gj = Math.floor(z / O.G), L = Math.hypot(dx, dz) || 1;
+    let best = null, bd = Infinity;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const sg of O.grid.get((gi + a) * 100000 + gj + b) || []) {
+      if (sg.kind !== 'rail') continue;
+      const ex = sg.bx - sg.ax, ez = sg.bz - sg.az, t = clamp(((x - sg.ax) * ex + (z - sg.az) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
+      const d = Math.hypot(sg.ax + ex * t - x, sg.az + ez * t - z);
+      if (d < bd) { bd = d; best = sg; }
+    }
+    if (!best) return false;
+    const ex = best.bx - best.ax, ez = best.bz - best.az;
+    return Math.abs(ex * dx + ez * dz) / ((Math.hypot(ex, ez) || 1) * L) > 0.82;
   },
   // what a deck at (x, z), heading (dx, dz), has to clear there: the clearance in metres, or 0
   // out.base: how high what lies below actually is. Under a deck the laser saw nothing, so the elevation data there is
@@ -467,7 +511,7 @@ const City = {
     // (level a little way past the street's edge too: the ground's 2.5 m triangles can't rise up through it)
     const VERGE = 1.5;
     let moved = 0;
-    const order = this.edges.filter((e) => !e.bridge && !e.tunnel && e.prof).sort((a, b) => imp(a) - imp(b) || b.len - a.len);
+    const order = this.edges.filter((e) => !e.bridge && !e.tunnel && e.prof).sort((a, b) => imp(a) - imp(b) || b.len - a.len), bed = this.trackBed();
     for (const e of order) {
       const hw = e.width / 2 + (e.cls >= 2 && e.cls <= 7 ? 2.2 : 1), side = e.cls <= 3 ? 10 : e.cls <= 6 ? 7 : 4, R = hw + VERGE + side;
       const capA = !e.a.adj.some((j) => j.e.bridge || j.e.tunnel), capB = !e.b.adj.some((j) => j.e.bridge || j.e.tunnel);
@@ -512,6 +556,14 @@ const City = {
         SD[k] = Infinity;
         const fi = gi0 + k % SW, fj = gj0 + ((k / SW) | 0);
         const y = profAt(e, s * sc), cur = groundAt(fi, fj);
+        // a railway's bed beside the street stays as it is, even under its pavement or verge, and wherever the street
+        // runs along the line (one on a hillside above the track would lift it onto its own level, and the mapped
+        // width can reach over it); only the carriageway of a street crossing the track takes the bed with it
+        if (bed.has(fj * T.fnx + fi)) {
+          if (d > e.width / 2) continue;
+          const u = e.poly.at(Math.max(0, s * sc - 2)), v = e.poly.at(Math.min(e.len, s * sc + 2));
+          if (this.railAlong(fi * fc, fj * fc, v.x - u.x, v.z - u.z)) continue;
+        }
         if (claim.getXY(fi, fj) !== undefined) {           // a street's strip settled already
           // ... but two strips overlapping at different levels (a ramp climbing beside the road it left): the lower
           // street's level there, so no ground rises onto it; the higher one's edge gets a wall down (buildRoads)
@@ -520,6 +572,7 @@ const City = {
         }
         let to = cur;
         if (d <= hw + VERGE) { to = y; claim.setXY(fi, fj, mine); }
+        else if (bed.has(fj * T.fnx + fi)) continue;          // (beside it, a railway's bed stays as it is)
         else { const t = (d - hw - VERGE) / side; to = y + (cur - y) * t * t * (3 - 2 * t); }
         const c = ceil.getXY(fi, fj);
         if (c !== undefined && to > c && d > hw + VERGE) to = Math.max(c, Math.min(to, cur));   // (a street's own strip goes where it goes)
@@ -529,7 +582,7 @@ const City = {
       }
     }
     T.fixBorders();
-    this.graded = true;
+    this.graded = true; this._claim = claim;          // (gradeRails keeps its slopes off the streets)
     // ---- 4. the streets on their profiles: a point every ~4 m (the ground under them is the profile now)
     for (const e of this.edges) {
       if (!e.bridge && !e.tunnel) {
@@ -603,6 +656,7 @@ const City = {
             // in front of the abutment (under the bridge) only a few metres, and only where nothing passes below
             const front = -((x - N.x) * ux + (z - N.z) * uz);
             if (front > 4 || (front > 0 && this.clearanceAt(x, z, -ux, -uz, ch.skip))) continue;
+            if (this.trackBed().has(gj * T.fnx + gi)) continue;          // (not over a railway beside it)
             const t = clamp(((x - a.x) * (b.x - a.x) + (z - a.z) * (b.z - a.z)) / (l * l), 0, 1);
             const d = Math.hypot(a.x + (b.x - a.x) * t - x, a.z + (b.z - a.z) * t - z), sp = lerp(a.s, b.s, t);
             const y = top - G * sp - Math.max(0, d - half - 1.5) / 1.5 - Math.max(0, front) * 0.8;
@@ -939,21 +993,21 @@ const City = {
       r[1] = g;
     }
   },
-  // ---------- the bridges the data leaves out ----------
-  // A railway can't dip: where the ground under a track the data has on the ground drops away sharply and comes
-  // back (a stream, a canal or a street underneath that the data has no bridge over, or a hole the elevation
+  // ---------- the bridges and tunnels the data leaves out ----------
+  // A railway can't dip or hump. Where the ground under a track the data has on the ground drops away sharply and
+  // comes back (a stream, a canal or a street underneath that the data has no bridge over, or a hole the elevation
   // data has where it took a bridge out), that stretch becomes a bridge, so the deck is drawn and the trains keep
-  // level. A dip: more than DEPTH below the ground on both sides within a reach (several reaches, so narrow and
-  // wider ones are both found; a slope or a gentle valley the line runs down into is neither).
+  // level. Where it rises sharply and falls back (a street crossing over it, which the elevation data holds as a
+  // hump), the track goes under it: a short tunnel. A dip or a hump: more than DEPTH below (above) the ground on
+  // both sides within a reach (several reaches, so narrow and wider ones are both found; a slope, a crest or a
+  // valley the line runs gently through is neither).
+  // And the other way round: a short tunnel with less than COVER of ground over it anywhere (a passage under a
+  // building, a covered stretch) is drawn and run on the ground like any other track.
   bridgeDips(map) {
-    if (!map.rails || map._railsDips) return;
-    map._railsDips = true;
-    const STEP = 3, REACH = [5, 10, 20], DEPTH = 2, PAD = 6;     // (steps of 3 m: 15, 30 and 60 m either side)
-    const out = [];
-    for (const r of map.rails) {
-      const [fl, f] = r;
-      if (fl & 6 || f.length < 4) { out.push(r); continue; }
-      // the way every 3 m: where, how far along, how high the ground is
+    if (!map.rails) return;
+    const STEP = 3, REACH = [5, 10, 20], DEPTH = 2, PAD = 6, COVER = 5, SHORT = 60;     // (steps of 3 m: 15, 30 and 60 m either side)
+    // the way every 3 m: how far along, how high the ground is
+    const sample = (f) => {
       const cum = [0];
       for (let i = 2; i < f.length; i += 2) cum.push(cum[cum.length - 1] + Math.hypot(f[i] - f[i - 2], f[i + 1] - f[i - 1]) / 10);
       const L = cum[cum.length - 1], n = Math.max(1, Math.ceil(L / STEP)), S = [], Y = [];
@@ -964,20 +1018,10 @@ const City = {
         const x = lerp(f[2 * i], f[2 * i + 2], t) / 10, z = lerp(f[2 * i + 1], f[2 * i + 3], t) / 10;
         S.push(s); Y.push(Terrain.inside(x, z) ? Terrain.height(x, z) : NaN);
       }
-      // (near the way's ends, as far as it goes: a dip right by a switch counts too)
-      const dip = S.map((_, k) => k >= 2 && k <= n - 2 && REACH.some((w) => Y[k] < Math.min(Y[Math.max(0, k - w)], Y[Math.min(n, k + w)]) - DEPTH));
-      // the dips as stretches, joined where they are close, a little longer either side (the abutments stand on
-      // the ground beyond the hole), and kept clear of the way's own ends
-      const runs = [];
-      for (let k = 0; k <= n; k++) {
-        if (!dip[k]) continue;
-        let j = k; while (j < n && dip[j + 1]) j++;
-        const a = Math.max(S[k] - PAD, 1), b = Math.min(S[j] + PAD, L - 1);
-        if (runs.length && a - runs[runs.length - 1][1] < 12) runs[runs.length - 1][1] = b; else if (b > a) runs.push([a, b]);
-        k = j;
-      }
-      if (!runs.length) { out.push(r); continue; }
-      // the way cut at those points: on the ground, on a bridge, on the ground...
+      return { cum, L, n, S, Y };
+    };
+    // the way cut into stretches: runs [[s0, s1, flags], ...] in order, the rest keeping the way's own flags
+    const cut = (fl, f, cum, L, runs) => {
       const at = (s) => {
         let i = 0; while (i < cum.length - 2 && cum[i + 1] < s) i++;
         const t = clamp((s - cum[i]) / ((cum[i + 1] - cum[i]) || 1), 0, 1);
@@ -989,14 +1033,348 @@ const City = {
         g.push(...at(s1));
         return g;
       };
+      const out = [];
       let s = 0;
-      for (const [a, b] of runs) {
-        out.push([fl, piece(s, a)], [fl | 4, piece(a, b)]);
+      for (const [a, b, rf] of runs) {
+        if (a > s + 0.5) out.push([fl, piece(s, a)]);
+        out.push([rf, piece(a, b)]);
         s = b;
       }
-      out.push([fl, piece(s, L)]);
+      if (s < L - 0.5) out.push([fl, piece(s, L)]);
+      return out;
+    };
+    // stretches where mark[k], a little longer either side and joined where close (kept clear of the way's ends)
+    const runsOf = (mark, S, L, pad, rf) => {
+      const runs = [];
+      for (let k = 0; k < mark.length; k++) {
+        if (!mark[k]) continue;
+        let j = k; while (j < mark.length - 1 && mark[j + 1]) j++;
+        const a = Math.max(S[k] - pad, 1), b = Math.min(S[j] + pad, L - 1);
+        if (runs.length && a - runs[runs.length - 1][1] < 12) runs[runs.length - 1][1] = b; else if (b > a) runs.push([a, b, rf]);
+        k = j;
+      }
+      return runs;
+    };
+    // a hole right where tracks meet (a street passing under a switch): no single way sees it, each has it at its
+    // end. One where the ground at least two ways out from the point lies DEPTH above it: every way from there is
+    // a bridge until its ground is back up
+    const forced = new Map(), ends = new Map(), samples = new Map();
+    map.rails.forEach(([fl, f], w) => {
+      if (f.length < 4) return;
+      const bridge = !!(fl & 4) && !(fl & 2), tunnel = !!(fl & 2);
+      if (!bridge && !tunnel) samples.set(w, sample(f));
+      for (const [i, end] of [[0, 0], [f.length - 2, 1]]) {
+        const k = f[i] * 4e6 + f[i + 1];
+        let l = ends.get(k); if (!l) ends.set(k, l = []);
+        l.push({ w, end, bridge, tunnel, x: f[i] / 10, z: f[i + 1] / 10 });
+      }
+    });
+    // (a bridge going on from the point counts as a side that's up: the track comes off it at a height, not down
+    // the slope into the hole before it)
+    // And the same upside down: a hump right where tracks meet, or a track climbing the hillside to a tunnel's
+    // portal (the tunnel counts as a side that's down): the tunnel starts at the foot of it
+    for (const all of ends.values()) {
+      const l = all.filter((o) => !o.bridge && !o.tunnel), nb = all.filter((o) => o.bridge).length, nt = all.filter((o) => o.tunnel).length;
+      if (all.length < 2 || !l.length || !Terrain.inside(l[0].x, l[0].z)) continue;
+      const y0 = Terrain.height(l[0].x, l[0].z);
+      // each way's ground w samples out from the point (or its far end)
+      const out = (o, w) => { const { Y, n } = samples.get(o.w), k = o.end ? Math.max(0, n - w) : Math.min(n, w); return Y[k]; };
+      for (const [sg, others, fl] of [[1, nb, 4], [-1, nt, 2]]) {
+        let rim = null;
+        for (const w of REACH) {
+          const v = l.map((o) => out(o, w)).filter((y) => !isNaN(y) && (y - y0) * sg > DEPTH).sort((a, b) => (b - a) * sg);
+          if (v.length + others >= 2 && v.length) { rim = v[Math.min(v.length - 1, 1)]; break; }
+        }
+        if (rim === null) continue;
+        for (const o of l) {
+          const { Y, S, n, L } = samples.get(o.w);
+          let k = 0;
+          while (k < n && !((Y[o.end ? n - k : k] - rim) * sg >= -1)) k++;
+          const d = Math.min(S[k] + (fl === 4 ? PAD : 3), L);
+          let fr = forced.get(o.w); if (!fr) forced.set(o.w, fr = []);
+          fr.push(o.end ? [L - d, L, fl] : [0, d, fl]);
+        }
+        break;
+      }
+    }
+    const out = [];
+    for (const [w, r] of map.rails.entries()) {
+      const [fl, f] = r;
+      if (f.length < 4 || fl & 4) { out.push(r); continue; }
+      const { cum, L, n, S, Y } = samples.get(w) || sample(f);
+      let runs;
+      if (fl & 2) {
+        // a tunnel: a short one barely under the ground (a passage under a building, a covered stretch of a few
+        // tens of metres) is simply track on the ground; the rest stay tunnels, which the trains dive into (see
+        // Trains.geometry). Only one wholly on the map: beyond its edge there's no knowing
+        // (one on its own: a piece leading on into a longer tunnel is that tunnel's mouth)
+        const alone = [0, f.length - 2].every((i) => (ends.get(f[i] * 4e6 + f[i + 1]) || []).filter((o) => o.tunnel).length < 2);
+        if (alone && !Y.some(isNaN) && L < SHORT && Y.every((y, k) => y - lerp(Y[0], Y[n], S[k] / (L || 1)) < COVER)) out.push([fl & ~2, f]);
+        else out.push(r);
+        continue;
+      } else {
+        // (near the way's ends, as far as it goes: a dip or a hump right by a switch counts too)
+        const near = (k, w) => [Y[Math.max(0, k - w)], Y[Math.min(n, k + w)]];
+        const dip = S.map((_, k) => k >= 2 && k <= n - 2 && REACH.some((w) => Y[k] < Math.min(...near(k, w)) - DEPTH));
+        const hump = S.map((_, k) => k >= 2 && k <= n - 2 && REACH.some((w) => Y[k] > Math.max(...near(k, w)) + DEPTH));
+        runs = [...(forced.get(w) || []).map(([a, b, ff]) => [a, b, fl | ff]), ...runsOf(dip, S, L, PAD, fl | 4), ...runsOf(hump, S, L, 3, fl | 2)].sort((a, b) => a[0] - b[0]);
+        // (overlapping: bridges joined into one; a hump inside a bridge's stretch is under it)
+        for (let i = 1; i < runs.length; i++) {
+          const p = runs[i - 1], q = runs[i];
+          if (q[0] > p[1] + 1e-6) continue;
+          if (p[2] === q[2] || q[2] & 2) { p[1] = Math.max(p[1], q[1]); runs.splice(i, 1); i--; }
+          else if (p[2] & 2) { runs[i - 1] = q; runs.splice(i, 1); i--; }   // (a bridge over a hump: the bridge, from its start)
+        }
+        // (a whole way one bridge)
+        if (runs.length === 1 && runs[0][0] <= 1e-6 && runs[0][1] >= L - 1e-6) { out.push([runs[0][2], f]); continue; }
+      }
+      if (!runs.length) { out.push(r); continue; }
+      out.push(...cut(fl, f, cum, L, runs));
     }
     map.rails = out.filter(([, f]) => f.length >= 4);
+  },
+  // ---------- the track bed ----------
+  // The elevation data is rough, a metre or more up and down every few metres, and a railway on it would rattle
+  // up and down with it. So every track on the ground, yards too, gets a smooth profile (the ground along it with
+  // the bumps taken out, then evened over ~40 m), tracks side by side the same (so a double line or a yard lies
+  // level across), and the ground under it is cut or filled to that: a flat bed, with a slope down or up to
+  // the ground beside it as wide as the cut is deep. Where a street crosses on the level the track keeps the
+  // street's height (and the street's ground is left alone); where tracks meet, each one's end is the same height
+  // (the ground round that point), so they join; the slopes stay off the streets.
+  gradeRails() {
+    const T = Terrain, F = T.F, fc = T.cell / F, STEP = 2, BED = 3.2, SLOPE = 1.6, SMIN = 2, SMAX = 7;
+    const raw = (x, z) => Terrain.height(clamp(x, 0, T.W), clamp(z, 0, T.D));
+    // (a joint's height: the middle of the ground round it, the same for every track that meets there)
+    const joint = (x, z) => {
+      const h = [];
+      for (let dx = -3; dx <= 3; dx += 1.5) for (let dz = -3; dz <= 3; dz += 1.5) h.push(raw(x + dx, z + dz));
+      h.sort((a, b) => a - b);
+      return h[h.length >> 1];
+    };
+    const onStreet = (x, z) => {
+      const n = this.nearestEdge(x, z, 12, (e) => !e.bridge && !e.tunnel);
+      return n && n.d <= n.e.width / 2 + 1.5;
+    };
+    const jobs = [];
+    for (const [fl, f] of this.map.rails || []) {
+      if (fl & 6 || f.length < 4) continue;
+      // the way every 2 m
+      let P = [];
+      for (let i = 2; i < f.length; i += 2) {
+        const ax = f[i - 2] / 10, az = f[i - 1] / 10, bx = f[i] / 10, bz = f[i + 1] / 10, n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / STEP));
+        for (let k = i === 2 ? 0 : 1; k <= n; k++) P.push({ x: lerp(ax, bx, k / n), z: lerp(az, bz, k / n) });
+      }
+      // (only the part on the map, and a little way beyond for the smoothing)
+      const near = (p) => p.x > -40 && p.z > -40 && p.x < T.W + 40 && p.z < T.D + 40;
+      let p0 = 0, p1 = P.length - 1;
+      while (p0 < P.length && !near(P[p0])) p0++;
+      while (p1 > p0 && !near(P[p1])) p1--;
+      if (p0 > 0 || p1 < P.length - 1) P = P.slice(p0, p1 + 1);
+      if (P.length < 2 || !P.some((p) => T.inside(p.x, p.z))) continue;
+      const Y = P.map((p) => raw(p.x, p.z)), N = P.length;
+      const street = P.map((p) => T.inside(p.x, p.z) && onStreet(p.x, p.z));
+      // the bumps out (the middle of each 26 m), then evened (an average over 42 m, twice)
+      let H = Y.map((_, k) => { const w = Y.slice(Math.max(0, k - 6), k + 7).sort((a, b) => a - b); return w[w.length >> 1]; });
+      for (let pass = 0; pass < 2; pass++) {
+        const src = H;
+        H = src.map((_, k) => { const r = Math.min(10, k, N - 1 - k); let a = 0; for (let j = k - r; j <= k + r; j++) a += src[j]; return a / (2 * r + 1); });
+      }
+      // pinned: the ends to their joints, a level crossing to its street; eased in over 20 m either side
+      const pins = [[0, joint(P[0].x, P[0].z)], [N - 1, joint(P[N - 1].x, P[N - 1].z)]];
+      for (let k = 0; k < N; k++) if (street[k]) pins.push([k, Y[k]]);
+      const EASE = 10;           // (samples: 20 m)
+      const W = new Float64Array(N), D = new Float64Array(N);
+      for (const [k, y] of pins) for (let j = Math.max(0, k - EASE); j <= Math.min(N - 1, k + EASE); j++) {
+        const t = 1 - Math.abs(j - k) / (EASE + 1), w = t * t * (3 - 2 * t);
+        if (w > W[j]) { W[j] = w; D[j] = y; }
+      }
+      for (let k = 0; k < N; k++) if (W[k]) H[k] = lerp(H[k], D[k], W[k]);
+      jobs.push({ P, H, W, street, smax: fl & 1 ? 3 : SMAX });
+    }
+    // tracks side by side level with each other: each point's height evened with the nearest point of every
+    // other track within 5.5 m (a few rounds, so a whole yard settles into one level); pins stay where they are
+    const G = 8, grid = new Map();
+    jobs.forEach((jb, j) => jb.P.forEach((p, k) => {
+      const key = Math.floor(p.x / G) * 100000 + Math.floor(p.z / G);
+      let l = grid.get(key); if (!l) grid.set(key, l = []);
+      l.push(j, k);
+    }));
+    const NEAR = 5.5;
+    const mates = jobs.map((jb, j) => jb.P.map((p) => {
+      const m = [];                   // [track, point, distance²] for each other track's nearest point
+      const gi = Math.floor(p.x / G), gj = Math.floor(p.z / G);
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+        const l = grid.get((gi + a) * 100000 + gj + b);
+        if (l) for (let q = 0; q < l.length; q += 2) {
+          const o = l[q];
+          if (o === j) continue;
+          const r = jobs[o].P[l[q + 1]], dx = r.x - p.x, dz = r.z - p.z, d2 = dx * dx + dz * dz;
+          if (d2 >= NEAR * NEAR) continue;
+          let i = 0;
+          while (i < m.length && m[i] !== o) i += 3;
+          if (i === m.length) m.push(o, l[q + 1], d2); else if (d2 < m[i + 2]) { m[i + 1] = l[q + 1]; m[i + 2] = d2; }
+        }
+      }
+      const out = [];
+      for (let i = 0; i < m.length; i += 3) out.push(m[i], m[i + 1]);
+      return out;
+    }));
+    for (let round = 0; round < 4; round++) {
+      const next = jobs.map((jb, j) => jb.H.map((h, k) => {
+        const m = mates[j][k];
+        if (!m.length) return h;
+        let s = h;
+        for (let q = 0; q < m.length; q += 2) s += jobs[m[q]].H[m[q + 1]];
+        return lerp(s / (1 + m.length / 2), h, jb.W[k]);
+      }));
+      jobs.forEach((jb, j) => { jb.H = next[j]; });
+    }
+    // the ground: under the bed the profile, beside it a slope to the ground as it is (the nearest track's profile
+    // wins). Per fine point the nearest distance and the profile's height there; a piece of 10 m of track at a time
+    // (a yard's tracks with narrower slopes: there are many, and the ground round a yard is mostly level anyway)
+    const DD = new FineStore(T.fnx, T.fnz, F), YY = new FineStore(T.fnx, T.fnz, F), SM = new FineStore(T.fnx, T.fnz, F), list = [], PIECE = 5;
+    for (const { P, H, street, smax } of jobs) {
+      const R = BED + smax;
+      for (let k0 = 0; k0 < P.length - 1; k0 += PIECE) {
+        const k1 = Math.min(P.length - 1, k0 + PIECE);
+        let on = false;
+        for (let k = k0; k <= k1; k++) if (T.inside(P[k].x, P[k].z)) on = true;
+        if (!on) continue;
+        let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+        for (let k = k0; k <= k1; k++) { x0 = Math.min(x0, P[k].x); x1 = Math.max(x1, P[k].x); z0 = Math.min(z0, P[k].z); z1 = Math.max(z1, P[k].z); }
+        const i0 = Math.max(0, Math.floor((x0 - R) / fc)), i1 = Math.min(T.fnx - 1, Math.ceil((x1 + R) / fc));
+        const j0 = Math.max(0, Math.floor((z0 - R) / fc)), j1 = Math.min(T.fnz - 1, Math.ceil((z1 + R) / fc));
+        for (let fj = j0; fj <= j1; fj++) for (let fi = i0; fi <= i1; fi++) {
+          const x = fi * fc, z = fj * fc;
+          let bd = R * R, by = 0;
+          for (let k = k0 + 1; k <= k1; k++) {
+            if (street[k] || street[k - 1]) continue;
+            const a = P[k - 1], b = P[k], ex = b.x - a.x, ez = b.z - a.z, l2 = ex * ex + ez * ez || 1e-9;
+            let t = ((x - a.x) * ex + (z - a.z) * ez) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+            const px = a.x + ex * t - x, pz = a.z + ez * t - z, d2 = px * px + pz * pz;
+            if (d2 < bd) { bd = d2; by = H[k - 1] + (H[k] - H[k - 1]) * t; }
+          }
+          if (bd >= R * R) continue;
+          const d = Math.sqrt(bd), was = DD.getXY(fi, fj);
+          if (was === undefined) list.push(fi, fj);
+          if (was === undefined || d < was) { DD.setXY(fi, fj, d); YY.setXY(fi, fj, by); SM.setXY(fi, fj, smax); }
+        }
+      }
+    }
+    // each point's new height (from what it is, or would be once the ground there is in fine points), then the
+    // ground in fine points only where something changes (every cell the point touches), and those set
+    const cw = T.nx - 1, cells = new Set(), set = [], claim = this._claim;
+    for (let q = 0; q < list.length; q += 2) {
+      const fi = list[q], fj = list[q + 1], d = DD.getXY(fi, fj), y = YY.getXY(fi, fj);
+      let cur = T.fine.getXY(fi, fj);
+      if (cur === undefined) cur = T.smooth(fi * fc, fj * fc);
+      let to = y;
+      if (d > BED) {
+        if (claim && claim.getXY(fi, fj) !== undefined) continue;        // (a street's strip: the street's)
+        const side = clamp(Math.abs(cur - y) * SLOPE, SMIN, SM.getXY(fi, fj)), t = (d - BED) / side;
+        if (t >= 1) continue;
+        to = y + (cur - y) * t * t * (3 - 2 * t);
+      }
+      if (Math.abs(to - cur) < 0.05) continue;           // (a few cm: leave them)
+      set.push(fi, fj, to);
+      const is = fi % F === 0 ? [fi / F - 1, fi / F] : [Math.floor(fi / F)], js = fj % F === 0 ? [fj / F - 1, fj / F] : [Math.floor(fj / F)];
+      for (const j of js) for (const i of is) if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1) cells.add(j * cw + i);
+    }
+    T.refine([...cells]);
+    for (let i = 0; i < set.length; i += 3) T.fine.setXY(set[i], set[i + 1], set[i + 2]);
+    T.fixBorders();
+  },
+  // ---------- tunnel mouths ----------
+  // Where a street or a railway goes into a tunnel: its mouth, as this.portals [{ x, y, z, ux, uz, w, h, rail, len, lead }]
+  // (where the tunnel starts at road / rail level, the way in, the opening's half-width and height, the tunnel's
+  // length, how much further in the last of those side by side starts), the street carriageways or tracks side by side going in together as one. Drawn (buildRoads) as a
+  // concrete hood standing a little out in front of it with a dark opening, as the ground is only heights on a
+  // 2.5 m grid and can't close over an opening itself; behind the hood the ground banked up over the tunnel, so the
+  // hill (or a mound of its own, on flat ground) goes on from it.
+  HOOD: 4,                         // metres: how far into the tunnel a mouth's hood reaches (and out: one grid step)
+  tunnelMouths() {
+    const T = Terrain, F = T.F, fc = T.cell / F, raw = [];
+    for (const n of this.nodes) {
+      if (!n.adj.some((j) => !j.e.tunnel) || !T.inside(n.x, n.z)) continue;
+      for (const j of n.adj) {
+        const e = j.e;
+        if (!e.tunnel || e.len < 8) continue;
+        const q = e.poly.at(j.fwd ? Math.min(6, e.len / 2) : Math.max(e.len - 6, e.len / 2)), l = Math.hypot(q.x - n.x, q.z - n.z) || 1;
+        const small = e.cls === PED || e.cls === TRAMWAY;
+        raw.push({ x: n.x, z: n.z, y: n.y, ux: (q.x - n.x) / l, uz: (q.z - n.z) / l, w: e.width / 2 + (small ? 0.5 : 1), h: small ? 3.2 : 5, rail: false, len: e.len });
+      }
+    }
+    const ends = new Map();
+    for (const [fl, f] of this.map.rails || []) {
+      if (f.length < 4) continue;
+      for (const i of [0, f.length - 2]) { const k = f[i] * 4e6 + f[i + 1]; let l = ends.get(k); if (!l) ends.set(k, l = []); l.push(fl); }
+    }
+    for (const [fl, f] of this.map.rails || []) {
+      if (!(fl & 2) || f.length < 4) continue;
+      let len = 0;
+      for (let i = 2; i < f.length; i += 2) len += Math.hypot(f[i] - f[i - 2], f[i + 1] - f[i - 1]) / 10;
+      for (const [i, o] of [[0, 2], [f.length - 2, f.length - 4]]) {
+        const x = f[i] / 10, z = f[i + 1] / 10;
+        if (!T.inside(x, z) || !(ends.get(f[i] * 4e6 + f[i + 1]) || []).some((g) => !(g & 2))) continue;
+        let ux = f[o] / 10 - x, uz = f[o + 1] / 10 - z; const l = Math.hypot(ux, uz) || 1;
+        raw.push({ x, z, y: T.height(x, z), ux: ux / l, uz: uz / l, w: 2.6, h: 6.2, rail: true, len });
+      }
+    }
+    // (side by side, going the same way at the same level: one mouth, as wide as all of them)
+    const out = [], used = new Set();
+    for (let a = 0; a < raw.length; a++) {
+      if (used.has(a)) continue;
+      const grp = [raw[a]]; used.add(a);
+      for (let grow = true; grow;) {
+        grow = false;
+        for (let b = 0; b < raw.length; b++) {
+          if (used.has(b)) continue;
+          const r = raw[b];
+          if (grp.some((g) => g.rail === r.rail && g.ux * r.ux + g.uz * r.uz > 0.8 && Math.abs(g.y - r.y) < 2.5 && Math.hypot(g.x - r.x, g.z - r.z) < g.w + r.w + 3)) { grp.push(r); used.add(b); grow = true; }
+        }
+      }
+      let ux = 0, uz = 0;
+      for (const g of grp) { ux += g.ux; uz += g.uz; }
+      const L = Math.hypot(ux, uz) || 1; ux /= L; uz /= L;
+      const rx = -uz, rz = ux, o = grp[0];
+      let lo = Infinity, hi = -Infinity, al = Infinity, am = -Infinity, y = Infinity;
+      for (const g of grp) {
+        const c = (g.x - o.x) * rx + (g.z - o.z) * rz;
+        lo = Math.min(lo, c - g.w); hi = Math.max(hi, c + g.w);
+        al = Math.min(al, (g.x - o.x) * ux + (g.z - o.z) * uz); am = Math.max(am, (g.x - o.x) * ux + (g.z - o.z) * uz);
+        y = Math.min(y, g.y);
+      }
+      const m = (lo + hi) / 2;
+      out.push({ x: o.x + rx * m + ux * al, z: o.z + rz * m + uz * al, y, ux, uz, w: (hi - lo) / 2, h: Math.max(...grp.map((g) => g.h)), rail: o.rail, len: Math.min(...grp.map((g) => g.len)), lead: am - al });
+    }
+    // the earth over each: from the back of the hood a metre and a bit over the opening for 5 m, then down at about
+    // 1 : 1 to the ground; never past halfway through (a short tunnel's other mouth is open), nor onto a street's
+    // strip or a railway's bed beside it: they keep their levels
+    const claim = this._claim, bed = this.trackBed(), cw = T.nx - 1, cells = new Set(), set = new Map();
+    for (const p of out) {
+      const top = p.y + p.h + 1.2, rx = -p.uz, rz = p.ux, reach = p.w + 1.5 + p.h + 1.2, deep = this.HOOD + p.lead + 5 + p.h + 1.2;
+      const xs = [p.x + rx * reach, p.x - rx * reach, p.x + rx * reach + p.ux * deep, p.x - rx * reach + p.ux * deep];
+      const zs = [p.z + rz * reach, p.z - rz * reach, p.z + rz * reach + p.uz * deep, p.z - rz * reach + p.uz * deep];
+      const i0 = Math.max(0, Math.floor(Math.min(...xs) / fc)), i1 = Math.min(T.fnx - 1, Math.ceil(Math.max(...xs) / fc));
+      const j0 = Math.max(0, Math.floor(Math.min(...zs) / fc)), j1 = Math.min(T.fnz - 1, Math.ceil(Math.max(...zs) / fc));
+      for (let fj = j0; fj <= j1; fj++) for (let fi = i0; fi <= i1; fi++) {
+        const dx = fi * fc - p.x, dz = fj * fc - p.z, a = dx * p.ux + dz * p.uz, c = Math.abs(dx * rx + dz * rz);
+        if (a < this.HOOD + p.lead || a > p.len / 2) continue;
+        const id = fj * T.fnx + fi;
+        if ((claim && claim.getXY(fi, fj) !== undefined) || bed.has(id)) continue;
+        const want = top - Math.max(c - p.w - 1.5, a - this.HOOD - p.lead - 5, 0);
+        let cur = set.get(id);
+        if (cur === undefined) { cur = T.fine.getXY(fi, fj); if (cur === undefined) cur = T.smooth(fi * fc, fj * fc); }
+        if (want <= cur + 0.05) continue;
+        set.set(id, want);
+        const is = fi % F === 0 ? [fi / F - 1, fi / F] : [Math.floor(fi / F)], js = fj % F === 0 ? [fj / F - 1, fj / F] : [Math.floor(fj / F)];
+        for (const j of js) for (const i of is) if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1) cells.add(j * cw + i);
+      }
+    }
+    T.refine([...cells]);
+    for (const [id, y] of set) T.fine.set(id, y);
+    T.fixBorders();
+    this.portals = out;
   },
   // ---------- railway bridges ----------
   // each its own deck from abutment to abutment, a point every ~2 m, lifted where it has to clear something
@@ -1020,16 +1398,59 @@ const City = {
       }
       return out;
     };
-    const list = [];
+    // A long bridge often comes as several pieces, and a piece can end anywhere: out over a river, or high above
+    // a valley floor. So the heights where pieces meet are worked out over the whole bridge: an end that lands
+    // (it meets track on the ground or in a tunnel, or nothing at all) stands on the ground there; a point where
+    // only bridge pieces meet lies on the line between the landings either side, weighted by distance.
+    const K = (p) => Math.round(p.x * 10) * 4e6 + Math.round(p.z * 10);
+    const ground = new Set();                 // points a track off the bridges touches
+    for (const [fl, f] of this.map.rails || []) {
+      if (fl & 4 && !(fl & 2)) continue;
+      for (let i = 0; i < f.length; i += 2) ground.add(f[i] * 4e6 + f[i + 1]);
+    }
+    const list = [], node = new Map();
+    const at = (p, q) => {
+      const k = K(p);
+      let n = node.get(k);
+      if (!n) node.set(k, n = { p, q, ends: [], fixed: false, y: 0 });
+      return n;
+    };
     for (const [fl, f] of this.map.rails || []) {
       if (!(fl & 4) || fl & 2 || f.length < 4) continue;
       const raw = [];
       for (let i = 0; i < f.length; i += 2) raw.push({ x: f[i] / 10, z: f[i + 1] / 10 });
-      const a = end(raw[0], raw[1]), b = end(raw[raw.length - 1], raw[raw.length - 2]);
-      list.push({ raw, a, b, siding: !!(fl & 1), pts: deck(raw, a, b) });
+      let L = 0;
+      for (let i = 1; i < raw.length; i++) L += Math.hypot(raw[i].x - raw[i - 1].x, raw[i].z - raw[i - 1].z);
+      const t = { raw, L, siding: !!(fl & 1) };
+      t.A = at(raw[0], raw[1]); t.B = at(raw[raw.length - 1], raw[raw.length - 2]);
+      t.A.ends.push(t); t.B.ends.push(t);
+      list.push(t);
     }
-    // an end that meets another bridge (a switch out on the deck, or the next piece of the same bridge) is as high
-    // as that bridge's deck there, not the ground beyond it
+    for (const [k, n] of node) {
+      n.fixed = ground.has(k) || n.ends.length < 2 || !Terrain.inside(n.p.x, n.p.z);
+      n.g = end(n.p, n.q);
+      n.y = n.g;
+    }
+    const solve = () => {
+      for (let it = 0; it < 400; it++) {
+        let moved = 0;
+        for (const n of node.values()) {
+          if (n.fixed) continue;
+          let w = 0, y = 0;
+          for (const t of n.ends) { const o = t.A === n ? t.B : t.A, wt = 1 / Math.max(t.L, 1); w += wt; y += wt * o.y; }
+          const v = y / w; moved = Math.max(moved, Math.abs(v - n.y)); n.y = v;
+        }
+        if (moved < 0.01) break;
+      }
+    };
+    solve();
+    // (never under the ground: a meeting point the line would bury stands on the ground, and the rest again)
+    let buried = false;
+    for (const n of node.values()) if (!n.fixed && n.y < Terrain.height(n.p.x, n.p.z) + 0.4) { n.fixed = true; n.y = Terrain.height(n.p.x, n.p.z) + 0.4; buried = true; }
+    if (buried) solve();
+    for (const t of list) t.pts = deck(t.raw, t.A.y, t.B.y);
+    // an end that lands on another bridge's deck between its points (a switch out on the deck) is as high as that
+    // deck there, not the ground beyond it
     const deckAt = (t, p) => {
       let best = null;
       for (const u of list) {
@@ -1043,8 +1464,9 @@ const City = {
       return best && best.y;
     };
     for (const t of list) {
-      const ya = deckAt(t, t.raw[0]), yb = deckAt(t, t.raw[t.raw.length - 1]);
-      if (ya != null || yb != null) t.next = [ya ?? t.a, yb ?? t.b];
+      const ya = t.A.fixed && t.A.ends.length < 2 && !ground.has(K(t.raw[0])) ? deckAt(t, t.raw[0]) : null;
+      const yb = t.B.fixed && t.B.ends.length < 2 && !ground.has(K(t.raw[t.raw.length - 1])) ? deckAt(t, t.raw[t.raw.length - 1]) : null;
+      if (ya != null || yb != null) t.next = [ya ?? t.A.y, yb ?? t.B.y];
     }
     for (const t of list) if (t.next) t.pts = deck(t.raw, t.next[0], t.next[1]);
     // (only the part on the map: beyond its edge there is no ground to stand on)
@@ -1962,6 +2384,36 @@ const City = {
       bridge(pts, 2.4, 0.3, [!nl, !nr], span, { kind: 'rail' });
       flatStrip(pts, span[0], span[1], 0.3, BALLAST);
       for (const o of [-0.75, 0.68]) flatStrip(pts, o, o + 0.07, 0.45, STEEL);
+    }
+    // tunnel mouths: a concrete hood over the start of the tunnel, out in front of it by one step of the ground's
+    // grid (so the ground rising behind never shows in the opening), a dark opening in its face (see tunnelMouths)
+    const quad = (a, b, c, d, hex) => {          // a flat four-sided face, seen from both sides
+      col.setHex(hex);
+      for (let f = 0; f < 2; f++) {
+        const base = B.P.length / 3;
+        for (const p of [a, b, c, d]) push(p[0], p[1], p[2]);
+        if (f) B.I.push(base, base + 2, base + 1, base, base + 3, base + 2); else B.I.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+    };
+    const DARK = 0x262422, DARKER = 0x0b0b0b;
+    for (const p of this.portals || []) {
+      useTile(p.x, p.z); B = RANKS[0];
+      const rx = -p.uz, rz = p.ux, at = (c, a, y) => [p.x + rx * c + p.ux * a, y, p.z + rz * c + p.uz * a];
+      const w = p.w, W = w + 1.5, y0 = p.y - 1.5, top = p.y + p.h + 1.2, roof = p.y + p.h;
+      const F0 = -Terrain.cell / Terrain.F - 0.1, F1 = Math.max(F0 + 2, Math.min(this.HOOD + p.lead, p.len / 2)), R = F0 + 0.8;
+      // the face: either side of the opening and over it, a coping along its top
+      quad(at(-W, F0, y0), at(-w, F0, y0), at(-w, F0, top), at(-W, F0, top), CONCRETE);
+      quad(at(w, F0, y0), at(W, F0, y0), at(W, F0, top), at(w, F0, top), CONCRETE);
+      quad(at(-w, F0, roof), at(w, F0, roof), at(w, F0, top), at(-w, F0, top), CONCRETE);
+      quad(at(-W - 0.2, F0 - 0.4, top + 0.35), at(W + 0.2, F0 - 0.4, top + 0.35), at(W + 0.2, F0 - 0.4, top), at(-W - 0.2, F0 - 0.4, top), CAP);
+      // the hood: its roof and sides back to where the earth takes over
+      quad(at(-W - 0.2, F0 - 0.4, top + 0.35), at(W + 0.2, F0 - 0.4, top + 0.35), at(W + 0.2, F1, top + 0.35), at(-W - 0.2, F1, top + 0.35), CAP);
+      for (const c of [-W, W]) quad(at(c, F0, y0), at(c, F1, y0), at(c, F1, top), at(c, F0, top), CONCRETE);
+      quad(at(-W, F1, y0), at(W, F1, y0), at(W, F1, top), at(-W, F1, top), CONCRETE);
+      // the opening: a short reveal, then dark
+      quad(at(-w, F0, roof), at(w, F0, roof), at(w, R, roof), at(-w, R, roof), DARK);
+      for (const c of [-w, w]) quad(at(c, F0, p.y - 0.3), at(c, R, p.y - 0.3), at(c, R, roof), at(c, F0, roof), DARK);
+      quad(at(-w, R, p.y - 0.3), at(w, R, p.y - 0.3), at(w, R, roof), at(-w, R, roof), DARKER);
     }
     // railways on the ground: the ballast bed, the sleepers in it (as one darker band: a sleeper every 60 cm would be
     // too many pieces) and the two rails on top, standard gauge, laid on the ground point by point

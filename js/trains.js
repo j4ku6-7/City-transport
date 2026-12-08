@@ -305,7 +305,9 @@ const Trains = {
       const a = p.vs[i], b = p.vs[i + 1], fl = EF[p.es[i]], n = Math.max(1, Math.ceil(Math.hypot(X[b] - X[a], Z[b] - Z[a]) / 5));
       for (let k = i ? 1 : 0; k <= n; k++) {
         const x = lerp(X[a], X[b], k / n), z = lerp(Z[a], Z[b], k / n);
-        P.push({ x, z, br: !!(fl & 4), tun: !!(fl & 2) && k > 0 && k < n });
+        // (a point between two pieces of tunnel is in the tunnel too: only the portals are out in the open)
+        const tun = !!(fl & 2) && (k > 0 || (i > 0 && EF[p.es[i - 1]] & 2)) && (k < n || (i < p.vs.length - 2 && EF[p.es[i + 1]] & 2));
+        P.push({ x, z, br: !!(fl & 4), tun });
       }
     }
     let i0 = 0, i1 = P.length - 1;
@@ -319,14 +321,19 @@ const Trains = {
       const g = Terrain.height(clamp(q.x, 0, Terrain.W), clamp(q.z, 0, Terrain.D)), b = q.br ? bridgeY(q.x, q.z) : null;
       q.y = b !== null ? b + 0.55 : g + 0.47;            // (the top of the rails)
     }
-    // through a tunnel the track runs straight from one portal's height to the other's (under the hill)
+    // through a tunnel the track runs from one portal's height to the other's, straight under a hill; under flat
+    // ground it dives down from each portal (steeply: nobody sees it) to run at least DEEP under the surface, so
+    // the trains are out of sight. A tunnel that leaves the map: down from its one portal
+    const DIVE = 0.15, DEEP = 8;
     for (let i = 0; i < Q.length; i++) {
       if (!Q[i].tun) continue;
       let j = i; while (j < Q.length - 1 && Q[j + 1].tun) j++;
       const a = i > 0 ? Q[i - 1] : null, b = j < Q.length - 1 ? Q[j + 1] : null;
+      let gmin = Infinity;
+      for (let k = i; k <= j; k++) gmin = Math.min(gmin, Terrain.height(clamp(Q[k].x, 0, Terrain.W), clamp(Q[k].z, 0, Terrain.D)));
       for (let k = i; k <= j; k++) {
-        const t = a && b ? (S[k] - S[i - 1]) / ((S[j + 1] - S[i - 1]) || 1) : 0;
-        Q[k].y = a && b ? lerp(a.y, b.y, t) : (a || b).y - 12;
+        const dive = Math.max(a ? a.y - DIVE * (S[k] - S[i - 1]) : -Infinity, b ? b.y - DIVE * (S[j + 1] - S[k]) : -Infinity, gmin - DEEP);
+        Q[k].y = a && b ? Math.min(lerp(a.y, b.y, (S[k] - S[i - 1]) / ((S[j + 1] - S[i - 1]) || 1)), dive) : dive;
         Q[k].under = true;
       }
       i = j;
