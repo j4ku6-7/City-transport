@@ -294,7 +294,7 @@ const App = {
   async start(key, save) {
     if (this.loadingMap) return;
     // a phone goes full screen for the game (asked now, while the tap that started it still counts as one)
-    if (matchMedia('(hover: none) and (pointer: coarse)').matches) this.fullscreen(true);
+    if (matchMedia('(hover: none) and (pointer: coarse)').matches && !window.AndroidApp) this.fullscreen(true);
     this.loadingMap = true;
     let map;
     try { map = await this.loadMap(key); } catch (e) { console.error(e); return; } finally { this.loadingMap = false; }
@@ -591,8 +591,8 @@ const App = {
     // (no mouse: what's under the pointer shows only just after a touch, and the hints talk about tapping)
     if (matchMedia('(hover: none) and (pointer: coarse)').matches) { this.touch = true; this.touchAt = -1e9; }
     $('#more-btn').onclick = () => this.toggleMore();
-    const fsBtn = $('#fullscreen-btn'), app = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone;
-    fsBtn.hidden = !!app;                         // (opened from the home screen: full screen already)
+    const fsBtn = $('#fullscreen-btn'), app = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone || window.AndroidApp;
+    fsBtn.hidden = !!app;                         // (opened from the home screen, or the Android app: full screen already)
     fsBtn.onclick = () => {
       if (!this.fullscreen()) UI.toast(/iPhone|iPod/.test(navigator.userAgent)
         ? 'An iPhone can\'t show a web page full screen. Tap <b>Share</b> → <b>Add to Home Screen</b> and open City Transport from there: it runs full screen, like an app.'

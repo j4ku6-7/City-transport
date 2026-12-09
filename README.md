@@ -11,6 +11,8 @@ Run the buses, trolleybuses and trams of a real city. Streets, buildings, rivers
 |---|---|---|---|
 | **Žilina** (Slovakia) | Easy | €800 000 | Compact old town on a hill above the Váh, panel-block estates, a busy railway junction. |
 | **Košice** (Slovakia) | Easy | €800 000 | Flat and spread out: Hlavná boulevard, the Hornád valley, big housing estates from Ťahanovce and Furča up to Kavečany, and south over the VSS bridge to the Nippon Steel works. |
+| **Bern** (Switzerland) | Hard | €700 000 | The old town on its rock in a bend of the Aare, the river deep in its gorge with only the high bridges across, the station squeezed in at the neck. |
+| **Lausanne** (Switzerland) | Expert | €600 000 | A whole town up a steep hillside, 430 m from the lake to the top: streets climb 10 % and more, ravines bridged at roof height. |
 | **Innsbruck** (Tirol) | Hard | €700 000 | Between the Inn and the Nordkette: few bridges, steep streets, lots of tourists. |
 | **Praha** (Czechia) | Expert | €600 000 | Dense crooked streets, the Vltava and its bridges, castle hill, crowds all day. |
 
@@ -86,6 +88,18 @@ Progress saves automatically in the browser every 20 seconds and when you close 
 3. On the other computer, open the same address, type the ID under **Load progress** and confirm.
 
 From then on both computers stay in sync on their own: the game uploads while you play (at most every 15 seconds) and downloads the newest progress when the menu opens. If a city was played on both without syncing in between, its card shows both versions and you pick one. Opened as a file, the game still finds a server running on the same computer (ports 8652–8654).
+
+## Android app
+`android/` holds a small Android app that runs the game full screen and offline: the game's files are copied into the APK when it is built, and served to a WebView from there. **Save file** writes to the phone's Downloads folder, **Import save file** opens the phone's file picker.
+
+Building it needs the Android SDK (platform 35, build-tools 35.0.0) and Java 17:
+```
+sdkmanager --licenses                                   # once: read and accept the SDK licences
+sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+cd android && ./gradlew assembleDebug                   # → app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk   # or copy the APK to the phone and open it
+```
+`android/local.properties` says where the SDK is (`sdk.dir=/home/you/Android/Sdk`), or set `ANDROID_HOME`. The APK is signed with the debug key: fine to install yourself, not for the Play Store.
 
 ## Development
 `node tools/sim.js [city] [days]` runs the simulation without a browser: it builds a few lines automatically and prints each day's trips, riders and money.

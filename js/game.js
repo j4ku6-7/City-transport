@@ -699,6 +699,8 @@ const Save = {
     const data = { format: 'city-transport-save', version: 1, city: Game.map.key, cityName: Game.map.name,
                    savedAt: new Date().toISOString(), best: this.best(Game.map.key), save: Game.serialize() };
     const name = `city-transport-${Game.map.key}-day${Game.day}.json`;
+    // (in the Android app the page can't download: the app writes the file to Downloads itself)
+    if (window.AndroidApp) return AndroidApp.saveFile(name, JSON.stringify(data)) ? name : null;
     const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
