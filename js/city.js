@@ -9,6 +9,17 @@ const ROADS = [
   ['Pedestrian zone', 6, 5.5, 0], ['Busway', 7, 13.9, 0], ['Service road', 5, 5.5, 0.2], ['Tram track', 6, 13.9, 0],
 ];
 const PED = 8, TRAMWAY = 11;
+// a lane's width by class (0: the class has no lanes, its width is the one above); a street is as wide as its lanes
+// (OpenStreetMap's count, else the usual for its class: two, four on motorways and trunk roads) and a strip at the kerbs
+const LANE_W = [3.75, 3.5, 3.25, 3.25, 3.0, 3.0, 2.85, 0, 0, 3.25, 3.0, 0];
+function streetWidth(cls, lanes, oneway, track) {
+  const lw = LANE_W[cls];
+  if (!lw) return ROADS[cls][1];
+  const n = lanes || (cls === 10 ? 1 : oneway ? (cls <= 1 ? 2 : 1) : (cls <= 1 ? 4 : 2));
+  // (no narrower than a car can pass a parked one, or a tram pair fits: their tracks are 3.2 m apart)
+  const min = oneway ? (track ? 4.2 : 4) : track ? 6.6 : cls === 10 ? 4.5 : 5.5;
+  return clamp(n * lw + (cls <= 1 ? 1.5 : 0.6), min, 24);
+}
 const TRAM_MAX_GRADE = 0.085;       // steeper than this, trams can't climb (real adhesion trams manage 7–9%)
 const ZONE = 200;                   // demand zones, metres
 const BCOLORS = {
@@ -34,7 +45,7 @@ const City = {
       const bridge = !!(flags & 2), tunnel = !!(flags & 4);
       const e = {
         id, a: A, b: B, cls, oneway: !!(flags & 1), bridge, tunnel, track0: !!(flags & 8), wire0: !!(flags & 16), tramOnly: !!(flags & 32),
-        name: map.names[nameIdx] || '', lanes, pts, width: ROADS[cls][1],
+        name: map.names[nameIdx] || '', lanes, pts, width: streetWidth(cls, lanes, !!(flags & 1), !!(flags & 40)),
       };
       this.edgeHeights(e);
       A.adj.push({ e, to: B, fwd: true }); B.adj.push({ e, to: A, fwd: false });
