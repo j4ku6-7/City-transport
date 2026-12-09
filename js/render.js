@@ -382,8 +382,132 @@ const Render = {
   },
 
   // ---------- vehicles ----------
+  POLE_BASE: 5.0,                  // a trolleybus's poles stand this far from its back end
+  // a bus or trolleybus section, as the real one is built (SOR's low-floor City and NS bodies): 2.55 m wide, the
+  // side panels in the line's colour under the window band, the white roof with what's on it; the big windscreen
+  // and the destination display, the doors on the kerb side, wheels where the axles are. Two geometries a section
+  // (the paint, coloured by the line, and the rest, coloured in itself), made once a model and shared.
+  busGeo(key, T, i) {
+    const k = key + ':' + i, cache = this._busGeo || (this._busGeo = new Map());
+    if (cache.has(k)) return cache.get(k);
+    const n = T.sections, L = T.secs ? T.secs[i] : T.len, front = i === 0, rear = i === n - 1;
+    const W = 2.55, hw = W / 2, H = 2.95, SKIRT = 0.32, BELT = 1.05, EAVE = 2.45, R = 0.5;
+    const paint = [], rest = [], c = new THREE.Color();
+    const box = (to, sx, sy, sz, x, y, z, hex) => {
+      const g = new THREE.BoxGeometry(sx, sy, sz).translate(x, y, z);
+      if (hex !== undefined) { c.setHex(hex); const a = new Float32Array(g.attributes.position.count * 3); for (let j = 0; j < a.length; j += 3) { a[j] = c.r; a[j + 1] = c.g; a[j + 2] = c.b; } g.setAttribute('color', new THREE.BufferAttribute(a, 3)); }
+      to.push(g);
+    };
+    const GLASS = 0x1d2530, ROOF = 0xeeeeea, DARK = 0x2a2a2a, TYRE = 0x161616, HUB = 0x9a9a9a;
+    // the body: side panels and ends in the line's colour, the window band round it, the roof
+    box(paint, L, BELT - SKIRT, W, 0, (SKIRT + BELT) / 2, 0);
+    box(rest, L - 0.02, EAVE - BELT, W - 0.02, 0, (BELT + EAVE) / 2, 0, GLASS);
+    box(paint, L, H - EAVE, W, 0, (EAVE + H) / 2, 0);
+    // (pillars between the side windows, in the paint, every 1.6 m or so)
+    const np = Math.max(1, Math.round(L / 1.6));
+    for (let j = 1; j < np; j++) for (const z of [-hw, hw]) box(paint, 0.12, EAVE - BELT, 0.03, -L / 2 + j * L / np, (BELT + EAVE) / 2, z);
+    box(rest, L - 0.3, 0.06, W - 0.1, 0, H + 0.03, 0, ROOF);
+    box(rest, L - 0.4, 0.2, W - 0.3, 0, SKIRT - 0.1, 0, DARK);                 // (underneath, between the wheels)
+    if (front) {
+      // windscreen down to the bumper, destination display over it, headlights, mirrors on stalks
+      box(rest, 0.04, EAVE + 0.15 - 0.72, W - 0.2, L / 2 + 0.01, (0.72 + EAVE + 0.15) / 2, 0, GLASS);
+      box(rest, 0.05, 0.24, W - 0.5, L / 2 + 0.03, EAVE + 0.29, 0, 0xffb02e);
+      box(rest, 0.06, 0.2, W, L / 2 + 0.02, SKIRT + 0.1, 0, DARK);             // bumper
+      for (const z of [-hw + 0.3, hw - 0.3]) box(rest, 0.05, 0.12, 0.4, L / 2 + 0.03, 0.62, z, 0xfff3c4);
+      for (const z of [-1, 1]) {
+        box(rest, 0.06, 0.06, 0.32, L / 2 - 0.05, 2.2, z * (hw + 0.14), DARK);
+        box(rest, 0.08, 0.36, 0.06, L / 2 - 0.05, 2.0, z * (hw + 0.3), DARK);
+      }
+    } else box(paint, 0.04, H - SKIRT - 0.3, W - 0.1, L / 2 + 0.01, (SKIRT + H) / 2, 0);
+    if (rear) {
+      // the engine at the back: a small rear window high up, the grille, tail lights
+      box(rest, 0.04, 0.7, W - 0.5, -L / 2 - 0.01, EAVE - 0.4, 0, T.mode === 'bus' && key !== 'ebus' ? GLASS : 0x2a3440);
+      box(rest, 0.04, 0.5, W - 0.6, -L / 2 - 0.01, 0.75, 0, DARK);
+      for (const z of [-hw + 0.15, hw - 0.15]) box(rest, 0.05, 0.6, 0.18, -L / 2 - 0.02, 1.15, z, 0xd8282b);
+      box(rest, 0.05, 0.24, W - 0.8, -L / 2 - 0.02, EAVE + 0.29, 0, 0xffb02e);   // (the line's number at the back)
+    } else box(paint, 0.04, H - SKIRT - 0.3, W - 0.1, -L / 2 - 0.01, (SKIRT + H) / 2, 0);
+    // axles: on a solo bus 2.7 m behind the front and 3.2 m ahead of the back; an articulated one has its middle
+    // axle under the front section's back end and the driven one under the rear section
+    const axles = n === 1 ? [L / 2 - 2.7, -L / 2 + 3.2] : front ? [L / 2 - 2.7, -L / 2 + 2.0] : [-L / 2 + 2.6];
+    for (const x of axles) for (const z of [-1, 1]) {
+      box(rest, 1.3, 0.62, 0.04, x, SKIRT + 0.3, z * (hw + 0.005), DARK);      // the arch round it
+      const t = new THREE.CylinderGeometry(R, R, 0.3, 14).rotateX(Math.PI / 2).translate(x, R, z * (hw - 0.13));
+      const h = new THREE.CylinderGeometry(0.24, 0.24, 0.31, 10).rotateX(Math.PI / 2).translate(x, R, z * (hw - 0.13));
+      for (const [gm, hex] of [[t, TYRE], [h, HUB]]) {
+        c.setHex(hex); const a = new Float32Array(gm.attributes.position.count * 3);
+        for (let j = 0; j < a.length; j += 3) { a[j] = c.r; a[j + 1] = c.g; a[j + 2] = c.b; }
+        gm.setAttribute('color', new THREE.BufferAttribute(a, 3)); rest.push(gm);
+      }
+    }
+    // doors on the kerb side (+z): double doors, the first beside the driver, the rest spread over the floor
+    // between the axles and behind the back one, as on the real bodies
+    const doors = n === 1 ? (T.doors === 2 ? [L / 2 - 1.0, -L / 2 + 1.6] : [L / 2 - 1.0, 0.2, -L / 2 + 1.4]) : front ? [L / 2 - 1.0, -0.6] : [L / 2 - 1.6, -L / 2 + 1.2];
+    for (const x of doors) {
+      // (lighter glass than the windows, in a grey frame, split down the middle)
+      box(rest, 1.36, EAVE - SKIRT, 0.03, x, (SKIRT + EAVE) / 2, hw + 0.01, 0x8a9199);
+      box(rest, 1.22, EAVE - SKIRT - 0.12, 0.04, x, (SKIRT + EAVE) / 2 - 0.02, hw + 0.02, 0x4a5d6e);
+      box(rest, 0.05, EAVE - SKIRT - 0.12, 0.05, x, (SKIRT + EAVE) / 2 - 0.02, hw + 0.03, 0x8a9199);
+    }
+    // what's on the roof: air conditioning (all), the batteries (electric bus), the traction gear (trolleybus)
+    if (front) box(rest, 2.2, 0.28, 1.7, L / 2 - 3.4, H + 0.14, 0, 0xdedfdc);
+    if (key === 'ebus') { box(rest, 2.6, 0.34, 2.0, -0.4, H + 0.17, 0, 0xcfd2d4); box(rest, 2.6, 0.34, 2.0, -3.2, H + 0.17, 0, 0xcfd2d4); }
+    if (T.mode === 'trolley' && rear) {
+      // (the gear's cover from the poles' base back towards the end; the base 5 m from the back)
+      const base = -L / 2 + this.POLE_BASE;
+      box(rest, base + 0.3 - (-L / 2 + 0.5), 0.42, 2.1, (base + 0.3 + (-L / 2 + 0.5)) / 2, H + 0.21, 0, 0xd6d8d6);
+      box(rest, 0.6, 0.15, 1.2, base, H + 0.49, 0, DARK);
+    }
+    // the bellows ahead of a rear section, closing the gap to the one in front
+    if (!front) {
+      const gap = (T.len - T.secs.reduce((a, b) => a + b, 0)) / (n - 1);
+      box(rest, gap + 0.3, H - 0.5, W - 0.15, L / 2 + gap / 2, (0.5 + H) / 2, 0, 0x333333);
+    }
+    const merge = (list) => {
+      const pos = [], nor = [], col = [];
+      for (const g0 of list) {
+        const g = g0.toNonIndexed();
+        pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array);
+        if (g.attributes.color) col.push(...g.attributes.color.array);
+        g.dispose(); g0.dispose();
+      }
+      const out = new THREE.BufferGeometry();
+      out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      if (col.length) out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      out.userData.shared = true;
+      return out;
+    };
+    const res = { paint: merge(paint), rest: merge(rest), L };
+    cache.set(k, res);
+    return res;
+  },
   vehicleMesh(v) {
     const T = VEHICLES[v.model], line = v.line, g = new THREE.Group(), col = this.colorMat(line.color);
+    if (T.mode !== 'tram') {
+      // buses and trolleybuses: their real bodies, in sections with their bellows between
+      const n = T.sections, gap = T.secs ? (T.len - T.secs.reduce((a, b) => a + b, 0)) / Math.max(1, n - 1) : 0;
+      const restMat = this.mats.vehicle || (this.mats.vehicle = new THREE.MeshLambertMaterial({ vertexColors: true }));
+      g.userData.sections = [];
+      let at = 0;
+      for (let i = 0; i < n; i++) {
+        const G = this.busGeo(v.model, T, i), s = new THREE.Group();
+        s.add(new THREE.Mesh(G.paint, col), new THREE.Mesh(G.rest, restMat));
+        if (T.mode === 'trolley' && i === n - 1) {
+          // two trolley poles from the roof, trailing back and up to the wires 5.8 m above the road (their heads
+          // over the back end, as on the real ones)
+          const H = 3.5, base = -G.L / 2 + this.POLE_BASE, len = 6.0, a = Math.asin((5.8 - H) / len);
+          for (const z of [-0.3, 0.3]) {
+            const pole = new THREE.Mesh(new THREE.BoxGeometry(len, 0.07, 0.07), this.mats.under);
+            pole.position.set(base - Math.cos(a) * len / 2, H + Math.sin(a) * len / 2, z); pole.rotation.z = -a; s.add(pole);
+          }
+        }
+        g.add(s);
+        g.userData.sections.push({ obj: s, off: at + G.L / 2 });
+        at += G.L + gap;
+      }
+      g.userData.vehicle = v;
+      return g;
+    }
     const n = T.sections, gap = T.coupled ? 0.9 : 0.25, secL = (T.len - gap * (n - 1)) / n;
     const H = T.mode === 'tram' ? 3.3 : 3.0, W = T.mode === 'tram' ? 2.4 : 2.5;
     g.userData.sections = [];
@@ -403,14 +527,6 @@ const Render = {
           arm.position.set((x0 + x1) / 2, (y0 + y1) / 2, 0); arm.rotation.z = Math.atan2(y1 - y0, x1 - x0); s.add(arm);
         }
       }
-      if (T.mode === 'trolley' && i === n - 1) {
-        // two trolley poles reaching forward and up to the wires 5.8 m above the road
-        for (const z of [-0.3, 0.3]) {
-          const pole = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.07, 0.07), this.mats.under);
-          const a = Math.asin((5.8 - H) / 6.2);
-          pole.position.set(-secL / 2 + 1.2 + Math.cos(a) * 3.1, H + Math.sin(a) * 3.1, z); pole.rotation.z = a; s.add(pole);
-        }
-      }
       if (i === 0) {
         const sign = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.35, 1.6), new THREE.MeshBasicMaterial({ color: 0xffc94d }));
         sign.position.set(secL / 2 + 0.01, 2.45, 0); s.add(sign);
@@ -424,7 +540,7 @@ const Render = {
 
   removeVehicle(v) {
     const m = this.vehMeshes.get(v);
-    if (m) { this.vehGroup.remove(m); this.vehMeshes.delete(v); m.traverse((o) => o.geometry && o.geometry.dispose()); }
+    if (m) { this.vehGroup.remove(m); this.vehMeshes.delete(v); m.traverse((o) => o.geometry && !o.geometry.userData.shared && o.geometry.dispose()); }
   },
   recolor(line) { for (const v of line.vehicles) this.removeVehicle(v); },
 

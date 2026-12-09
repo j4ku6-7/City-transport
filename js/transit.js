@@ -9,18 +9,20 @@ const MODES = {
 };
 // cap = everyone, seated and standing. perKm = energy, perDay = upkeep; drivers are paid by the hour.
 const VEHICLES = {
-  midi:  { mode: 'bus', name: 'Midibus 9 m', cap: 45, len: 9, sections: 1, vmax: 50, acc: 1.1, cost: 35000, perKm: 0.55, perDay: 45, doors: 2, comfort: 0,
-           desc: 'Small and cheap. Fine for quiet routes and narrow old-town streets.' },
-  solo:  { mode: 'bus', name: 'Standard bus 12 m', cap: 90, len: 12, sections: 1, vmax: 50, acc: 1.0, cost: 50000, perKm: 0.75, perDay: 60, doors: 3, comfort: 0,
-           desc: 'The workhorse diesel bus.' },
-  artic: { mode: 'bus', name: 'Articulated bus 18 m', cap: 140, len: 18, sections: 2, vmax: 50, acc: 0.9, cost: 75000, perKm: 1.0, perDay: 80, doors: 4, comfort: 0,
-           desc: 'Bendy bus for busy routes: half again as many people, same one driver.' },
-  ebus:  { mode: 'bus', name: 'Electric bus 12 m', cap: 80, len: 12, sections: 1, vmax: 50, acc: 1.2, cost: 90000, perKm: 0.25, perDay: 55, doors: 3, comfort: 4,
-           desc: 'Quiet and smooth, needs no wires. Dear to buy, cheap to run; batteries take a little room.' },
-  tb12:  { mode: 'trolley', name: 'Trolleybus 12 m', cap: 90, len: 12, sections: 1, vmax: 50, acc: 1.3, cost: 80000, perKm: 0.3, perDay: 50, doors: 3, comfort: 4,
-           desc: 'Electric from the wires: quick away from stops and up hills.' },
-  tb18:  { mode: 'trolley', name: 'Trolleybus 18 m', cap: 140, len: 18, sections: 2, vmax: 50, acc: 1.2, cost: 110000, perKm: 0.4, perDay: 65, doors: 4, comfort: 4,
-           desc: 'Articulated trolleybus for the busiest wired routes.' },
+  // (the buses and trolleybuses are real models, as they run in Slovak and Czech towns: their length, doors and
+  // sections as built; secs = each section's length, the rest of len is the bellows between them)
+  midi:  { mode: 'bus', name: 'SOR BN 9.5 midibus', cap: 45, len: 9.5, sections: 1, vmax: 50, acc: 1.1, cost: 35000, perKm: 0.55, perDay: 45, doors: 2, comfort: 0,
+           desc: 'Small and cheap, 9.5 m long. Fine for quiet routes and narrow old-town streets.' },
+  solo:  { mode: 'bus', name: 'SOR NB 12 City', cap: 90, len: 12, sections: 1, vmax: 50, acc: 1.0, cost: 50000, perKm: 0.75, perDay: 60, doors: 3, comfort: 0,
+           desc: 'The 12 m low-floor diesel workhorse, seen in towns all over Slovakia and Czechia.' },
+  artic: { mode: 'bus', name: 'SOR NB 18 City', cap: 140, len: 18.75, sections: 2, secs: [11.1, 7.1], vmax: 50, acc: 0.9, cost: 75000, perKm: 1.0, perDay: 80, doors: 4, comfort: 0,
+           desc: 'The 18.75 m articulated version, for busy routes: half again as many people, same one driver.' },
+  ebus:  { mode: 'bus', name: 'SOR NS 12 Electric', cap: 80, len: 12, sections: 1, vmax: 50, acc: 1.2, cost: 90000, perKm: 0.25, perDay: 55, doors: 3, comfort: 4,
+           desc: '12 m battery bus: quiet and smooth, needs no wires. Dear to buy, cheap to run; the batteries on the roof take a little room inside.' },
+  tb12:  { mode: 'trolley', name: 'Škoda 30Tr SOR', cap: 90, len: 12, sections: 1, vmax: 50, acc: 1.3, cost: 80000, perKm: 0.3, perDay: 50, doors: 3, comfort: 4,
+           desc: '12 m trolleybus, Škoda\'s electrics in a SOR body: quick away from stops and up hills.' },
+  tb18:  { mode: 'trolley', name: 'Škoda 31Tr SOR', cap: 140, len: 18.75, sections: 2, secs: [11.1, 7.1], vmax: 50, acc: 1.2, cost: 110000, perKm: 0.4, perDay: 65, doors: 4, comfort: 4,
+           desc: 'The 18.75 m articulated one, for the busiest wired routes.' },
   tram2: { mode: 'tram', name: 'Classic tram pair 2 × 15 m', cap: 220, len: 31, sections: 2, vmax: 55, acc: 0.9, cost: 140000, perKm: 0.9, perDay: 130, doors: 6, comfort: -6, coupled: true,
            desc: 'Two coupled high-floor trams, bought second-hand: cheap and roomy, but rattly, with steps to climb.' },
   tram3: { mode: 'tram', name: 'Low-floor tram 20 m', cap: 140, len: 20, sections: 3, vmax: 60, acc: 1.2, cost: 200000, perKm: 0.5, perDay: 90, doors: 4, comfort: 6,
