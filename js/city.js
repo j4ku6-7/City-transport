@@ -21,6 +21,8 @@ function streetWidth(cls, lanes, oneway, track) {
   return clamp(n * lw + (cls <= 1 ? 1.5 : 0.6), min, 24);
 }
 const TRAM_MAX_GRADE = 0.085;       // steeper than this, trams can't climb (real adhesion trams manage 7–9%)
+// the kerb's curve at a junction's corner, metres, by the smaller street's class (none round a footway or a track)
+const CORNER_R = [12, 12, 9, 9, 7, 5, 5, 4, 0, 6, 3, 0];
 const ZONE = 200;                   // demand zones, metres
 const BCOLORS = {
   none: 0xc9c2b6, home: 0xddd2bf, mixed: 0xe0cfb6, work: 0xc9d1d8, shop: 0xe0c9b6, industry: 0xc4c0b9,
@@ -64,6 +66,7 @@ const City = {
     this.indexEdges();
     this.shapeBridges();
     this.indexEdges();
+    this.cutUnderDecks();
     this.gradeRails();
     this.loadTrams();
     this.baseEdges = this.edges.length;          // (the save stamp counts only these: see Game.dataStamp)
@@ -358,6 +361,27 @@ const City = {
     // ditch doesn't count), smoothed; held at junctions already settled by a more important road. Bridges and
     // tunnels don't count the ground (the deck is shaped later; their ends are on the profile)
     const solve = (w, g, lam) => this.smoothSolve(w, g, lam);
+    const profAt = (e, s) => {
+      const m = e.prof.length - 1, f = clamp(s / (e.len || 1), 0, 1) * m, k = Math.min(m - 1, Math.floor(f));
+      return m ? lerp(e.prof[k], e.prof[k + 1], f - k) : e.prof[0];
+    };
+    // (level a little way past the street's edge too: the ground's 2.5 m triangles can't rise up through it)
+    const VERGE = 1.5, strip = (e) => e.width / 2 + (e.cls >= 2 && e.cls <= 7 ? 2.2 : 1) + VERGE;
+    // e's nearest point to (x, z): [distance, way along]
+    const onto = (e, x, z) => {
+      const P = e.pts;
+      let bd = Infinity, bs = 0, acc = 0;
+      for (let i = 1; i < P.length; i++) {
+        const a = P[i - 1], b = P[i], ex = b.x - a.x, ez = b.z - a.z, l2 = ex * ex + ez * ez, l = Math.sqrt(l2);
+        const t = l2 ? clamp(((x - a.x) * ex + (z - a.z) * ez) / l2, 0, 1) : 0, d = Math.hypot(a.x + ex * t - x, a.z + ez * t - z);
+        if (d < bd) { bd = d; bs = acc + t * l; }
+        acc += l;
+      }
+      return [bd, acc ? bs * e.len / acc : 0];
+    };
+    // (e.held: how far from its a and b ends a street lies on the strip of another settled before it, at a junction:
+    // there it is level with that street's surface, and laid on the ground, which is that street's)
+    for (const e of this.edges) e.held = [0, 0];
     for (const items of roads) {
       const w = [], g = [], at = [], also = new Map(), G = [], ds = [];   // G: the steepest it may be; ds: the way from the sample before   // at: [item, k, m] of each sample; also: the joints, as the next street's k = 0
       items.forEach((it, ii) => {
@@ -381,8 +405,51 @@ const City = {
         return k === 0 ? (it.fwd ? it.e.a : it.e.b) : k === m ? (it.fwd ? it.e.b : it.e.a) : null;
       };
       for (let i = 0; i < w.length; i++) { const n = nodeAt(i); if (n && fixedY.has(n.id)) { w[i] = 1e6; g[i] = fixedY.get(n.id); } }
+      // ... and so does the stretch of the road that lies on the strip of a street settled there: a side street runs
+      // onto the main road level with its surface (which is level across), and starts its own climb at the main
+      // road's edge, not in its middle (else it stands up off the junction in a step, or dips into the main road)
+      for (let i = 0; i < w.length; i++) {
+        const n = nodeAt(i);
+        if (!n || !fixedY.has(n.id)) continue;
+        for (const j of n.adj) {
+          const o = j.e;
+          if (!o.prof || o.bridge || o.tunnel || o.cls === TRAMWAY) continue;
+          const reach = strip(o);
+          for (const dir of [-1, 1]) for (let k = i + dir; k >= 0 && k < w.length && !nodeAt(k); k += dir) {
+            const [it, kk, m] = at[k], e = it.e;
+            if (e.bridge || e.tunnel) break;
+            const s = (it.fwd ? kk : m - kk) * e.len / m, q = e.poly.at(s), [d, so] = onto(o, q.x, q.z);
+            if (d > reach) break;
+            if (w[k] < 1e6) { w[k] = 1e6; g[k] = profAt(o, so); }
+            if (n === e.a) e.held[0] = Math.max(e.held[0], s); else e.held[1] = Math.max(e.held[1], e.len - s);
+          }
+        }
+      }
       const L = this.SMOOTH[items[0].e.cls], lam = Math.pow(L / (2 * Math.PI * H), 4);
       let Y = solve(w, g, lam);
+      // a road that ends at a junction where streets not yet settled carry on (the stem of a T, more important than
+      // the street it meets) lies level over the strip those streets will have, at the height it has there: else it
+      // climbs from the middle of the junction, and the street across it can't be level across
+      let flat = false;
+      for (const [i, dir] of [[0, 1], [w.length - 1, -1]]) {
+        const n = nodeAt(i), e = at[i][0].e;
+        if (!n || fixedY.has(n.id) || e.bridge || e.tunnel) continue;
+        const u = away(e, n === e.a);
+        let D = 0, others = 0;
+        for (const j of n.adj) {
+          if (j.e === e || j.e.bridge || j.e.tunnel || j.e.cls === TRAMWAY || items.some((x) => x.e === j.e)) continue;
+          others++;
+          const v = away(j.e, j.fwd), c = u[0] * v[0] + u[1] * v[1];
+          if (Math.abs(c) < 0.8) D = Math.max(D, strip(j.e) / Math.sqrt(1 - c * c));
+        }
+        if (others < 2 || !D) continue;
+        D = Math.min(D, 18, e.len * 0.4);
+        for (let k = i, acc = 0; k >= 0 && k < w.length && acc <= D; acc += ds[dir > 0 ? k + 1 : k] || 0, k += dir) {
+          if (w[k] < 1e6) { w[k] = 1e6; g[k] = Y[i]; flat = true; }
+        }
+        e.held[n === e.a ? 0 : 1] = D;
+      }
+      if (flat) Y = solve(w, g, lam);
       // readings well off the smooth line (a bump the laser saw: a lorry, a hedge, a heap) count less and less
       for (let pass = 0; pass < 3; pass++) Y = solve(w.map((x, i) => (x >= 1e6 ? x : x / (1 + ((g[i] - Y[i]) / 1.5) ** 2))), g, lam);
       // no steeper than such a street is built: where it is, an even ramp instead, halfway between cutting into the
@@ -413,10 +480,6 @@ const City = {
       }
     }
     for (const n of this.nodes) if (fixedY.has(n.id)) n.y = fixedY.get(n.id);
-    const profAt = (e, s) => {
-      const m = e.prof.length - 1, f = clamp(s / (e.len || 1), 0, 1) * m, k = Math.min(m - 1, Math.floor(f));
-      return m ? lerp(e.prof[k], e.prof[k + 1], f - k) : e.prof[0];
-    };
     // ---- 3. the ground: under a street (and its pavements) its height, level across; beside it eased back into
     // the ground around (never beyond either: no pits, no ridges). Streets in order of importance: a street's own
     // strip is never changed again by a less important one. Not past the end of a street onto a bridge or into a
@@ -425,11 +488,15 @@ const City = {
     const groundAt = (fi, fj) => { const h = T.fine.getXY(fi, fj); return h !== undefined ? h : T.coarse(fi * fc, fj * fc); };
     // scratch: for the street at hand, each ground point's distance² from it and the way along it to there, in a
     // grid over the street's box (reused; only what was touched is cleared)
-    let SW = 0, SH = 0, SD = new Float32Array(0), SS = new Float32Array(0), touched = new Int32Array(1 << 16), nt = 0;
+    let SW = 0, SH = 0, SD = new Float32Array(0), SS = new Float32Array(0), SC = new Uint8Array(0), touched = new Int32Array(1 << 16), nt = 0;
+    // (the cells round a fine point refined: one, or on a cell's side two, at a corner four)
+    const refineCell = (i, j) => { if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1 && !T.R[j * cw + i]) T.refine([j * cw + i]); };
     const refineAround = (fi, fj) => {
-      const is = fi % F === 0 ? [fi / F - 1, fi / F] : [Math.floor(fi / F)], js = fj % F === 0 ? [fj / F - 1, fj / F] : [Math.floor(fj / F)], ks = [];
-      for (const j of js) for (const i of is) if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1 && !T.R[j * cw + i]) ks.push(j * cw + i);
-      if (ks.length) T.refine(ks);
+      const i = Math.floor(fi / F), j = Math.floor(fj / F), ei = fi % F === 0, ej = fj % F === 0;
+      refineCell(i, j);
+      if (ei) refineCell(i - 1, j);
+      if (ej) refineCell(i, j - 1);
+      if (ei && ej) refineCell(i - 1, j - 1);
     };
     // the streets beside a bridge don't raise the ground under its deck above the deck's underside: ceil holds
     // that height for the ground points under each deck (the ground that's there already stays: small bridges over
@@ -455,19 +522,70 @@ const City = {
         s0 += l;
       }
     }
-    // (level a little way past the street's edge too: the ground's 2.5 m triangles can't rise up through it)
-    const VERGE = 1.5;
     let moved = 0;
-    const order = this.edges.filter((e) => !e.bridge && !e.tunnel && e.prof).sort((a, b) => imp(a) - imp(b) || b.len - a.len);
+    // how far out along street o from its end node n the junction's surface reaches (as buildRoads trims the streets
+    // there: past their kerbs and the curves of the corners), where the junction lies on the ground; 0 where there's
+    // none (a street's two pieces joined end to end, a dead end, a junction up on a deck). The junction surface is laid
+    // on the ground, so nothing may dig the ground out from under it
+    const reachMemo = new Map();
+    const junctionReach = (o, n) => {
+      const key = o.id * 2 + (n === o.a ? 0 : 1);
+      if (reachMemo.has(key)) return reachMemo.get(key);
+      const arms = n.adj.filter((j) => !j.e.tunnel && j.e.cls !== TRAMWAY);
+      let t = 0;
+      if (arms.length >= 3 && !arms.some((j) => j.e.bridge)) {
+        const u = away(o, n === o.a);
+        for (const j of arms) {
+          if (j.e === o) continue;
+          const v = away(j.e, j.fwd), co = clamp(u[0] * v[0] + u[1] * v[1], -1, 1), sn = Math.sqrt(1 - co * co);
+          const R = o.cls === PED || j.e.cls === PED ? 0 : Math.min(CORNER_R[o.cls], CORNER_R[j.e.cls]);
+          t = Math.max(t, sn < 0.25 ? (o.width + j.e.width) / 2 : (j.e.width / 2 + R + (o.width / 2 + R) * Math.max(0, co)) / sn);
+        }
+        t = Math.min(t + 1, Math.max(o.len * 0.45, 1), 30);
+      }
+      reachMemo.set(key, t);
+      return t;
+    };
+    // (in the order the profiles were settled: a junction's ground is the street's whose profile was settled first,
+    // the one the others there were held to)
+    const rank = new Map();
+    roads.forEach((items, r) => items.forEach((it) => rank.set(it.e.id, r)));
+    const order = this.edges.filter((e) => !e.bridge && !e.tunnel && e.prof).sort((a, b) => rank.get(a.id) - rank.get(b.id));
     for (const e of order) {
       const hw = e.width / 2 + (e.cls >= 2 && e.cls <= 7 ? 2.2 : 1), side = e.cls <= 3 ? 10 : e.cls <= 6 ? 7 : 4, R = hw + VERGE + side;
       const capA = !e.a.adj.some((j) => j.e.bridge || j.e.tunnel), capB = !e.b.adj.some((j) => j.e.bridge || j.e.tunnel);
+      // (where it goes on over a deck: no round end, but a pad 3 m in under the deck's start, level with it, as an
+      // abutment, so that a junction just short of a deck lies on level ground and doesn't sag into the dip beyond)
+      const padA = !capA && !e.a.adj.some((j) => j.e.tunnel) ? 3 : 0, padB = !capB && !e.b.adj.some((j) => j.e.tunnel) ? 3 : 0;
       let bx0 = Infinity, bz0 = Infinity, bx1 = -Infinity, bz1 = -Infinity;
       for (const p of e.pts) { bx0 = Math.min(bx0, p.x); bx1 = Math.max(bx1, p.x); bz0 = Math.min(bz0, p.z); bz1 = Math.max(bz1, p.z); }
       const gi0 = Math.max(0, Math.floor((bx0 - R) / fc)), gj0 = Math.max(0, Math.floor((bz0 - R) / fc));
       SW = Math.min(T.fnx - 1, Math.ceil((bx1 + R) / fc)) - gi0 + 1; SH = Math.min(T.fnz - 1, Math.ceil((bz1 + R) / fc)) - gj0 + 1;
-      if (SD.length < SW * SH) { SD = new Float32Array(SW * SH * 2).fill(Infinity); SS = new Float32Array(SW * SH * 2); }
+      if (SD.length < SW * SH) { SD = new Float32Array(SW * SH * 2).fill(Infinity); SS = new Float32Array(SW * SH * 2); SC = new Uint8Array(SW * SH * 2); }
       nt = 0;
+      // the other streets at each end, their first stretch out from it: a street's round end (past its end, where it
+      // stops, bends or meets others) is levelled only where none of their strips will lie, so it never flattens the
+      // start of the street that goes on from there, climbing (their strips are theirs, see below)
+      const near = [e.a, e.b].map((n) => {
+        const out = [];
+        for (const j of n.adj) {
+          const o = j.e;
+          if (o === e || o.bridge || o.tunnel || !o.prof) continue;
+          const P = j.fwd ? o.pts : [...o.pts].reverse(), seg = [];
+          for (let i = 1, acc = 0; i < P.length && acc < R + 15; i++) { seg.push(P[i - 1], P[i]); acc += Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z); }
+          out.push({ seg, reach: strip(o) });
+        }
+        return out;
+      });
+      const onOther = (list, x, z) => list.some(({ seg, reach }) => {
+        for (let i = 0; i < seg.length; i += 2) {
+          const a = seg[i], b = seg[i + 1], ex = b.x - a.x, ez = b.z - a.z, l2 = ex * ex + ez * ez || 1e-9, t = ((x - a.x) * ex + (z - a.z) * ez) / l2;
+          if (i === 0 && t < 0) continue;                  // (behind its end: its round end, not its strip)
+          const c = clamp(t, 0, 1);
+          if (Math.hypot(a.x + ex * c - x, a.z + ez * c - z) <= reach) return true;
+        }
+        return false;
+      });
       let s0 = 0;
       for (let i = 0; i < e.pts.length - 1; i++) {
         const a = e.pts[i], b = e.pts[i + 1], l = Math.hypot(b.x - a.x, b.z - a.z);
@@ -486,27 +604,45 @@ const City = {
           const i0 = Math.max(0, Math.floor(x0 / fc)), i1 = Math.min(T.fnx - 1, Math.ceil(x1 / fc));
           for (let fi = i0; fi <= i1; fi++) {
           const x = fi * fc, tr = ((x - a.x) * (b.x - a.x) + (z - a.z) * (b.z - a.z)) / (l * l);
-          if ((tr < 0 && i === 0 && !capA) || (tr > 1 && i === e.pts.length - 2 && !capB)) continue;
+          let pad = 0;
+          if (tr < 0 && i === 0 && !capA) { if (-tr * l > padA) continue; pad = 2; }
+          if (tr > 1 && i === e.pts.length - 2 && !capB) { if ((tr - 1) * l > padB) continue; pad = 2; }
           const t = tr < 0 ? 0 : tr > 1 ? 1 : tr, ex = a.x + (b.x - a.x) * t - x, ez = a.z + (b.z - a.z) * t - z, d2 = ex * ex + ez * ez;
           if (d2 > R * R) continue;
           const k = (fj - gj0) * SW + (fi - gi0);
           if (SD[k] === Infinity) { if (nt === touched.length) { const g = new Int32Array(nt * 2); g.set(touched); touched = g; } touched[nt++] = k; }
-          if (d2 < SD[k]) { SD[k] = d2; SS[k] = s0 + t * l; }
+          if (d2 < SD[k]) { SD[k] = d2; SS[k] = s0 + t * l; SC[k] = (tr < 0 && i === 0 ? 1 : tr > 1 && i === e.pts.length - 2 ? 2 : 0) + pad; }
           }
         }
         }
         s0 += l;
       }
-      const sc = e.len / (s0 || 1), mine = imp(e) + 1;
+      const sc = e.len / (s0 || 1), mine = e.id + 1;          // (the claim: which street's strip it is)
       for (let q = 0; q < nt; q++) {
         const k = touched[q], d = Math.sqrt(SD[k]), s = SS[k];
-        SD[k] = Infinity;
+        let cap = SC[k];
+        SD[k] = Infinity; SC[k] = 0;
         const fi = gi0 + k % SW, fj = gj0 + ((k / SW) | 0);
+        if (cap > 2) { if (d > hw + VERGE) continue; cap -= 2; }       // (a pad under a deck: its strip only)
+        if (cap && onOther(near[cap - 1], fi * fc, fj * fc)) continue;
         const y = profAt(e, s * sc), cur = groundAt(fi, fj);
         if (claim.getXY(fi, fj) !== undefined) {           // a street's strip settled already
-          // ... but two strips overlapping at different levels (a ramp climbing beside the road it left): the lower
-          // street's level there, so no ground rises onto it; the higher one's edge gets a wall down (buildRoads)
-          if (d <= hw + VERGE && y < cur - 0.5) { refineAround(fi, fj); T.fine.setXY(fi, fj, y); moved++; }
+          // ... but two strips overlapping at different levels (a ramp climbing beside the road it left, a tramway on
+          // its own strip below the street): the lower street's level there, so no ground rises onto it; the higher
+          // one's edge gets a wall down (buildRoads). And a little further, in under the higher one's edge (the outer
+          // 2.5 m of its carriageway, its verge or pavement), so that the drop lies under the higher street, hidden,
+          // and not in 2.5 m triangles standing up in front of its wall (not where a tram track lies in its surface,
+          // on the ground). Not where the street runs onto the other at a junction: the junction's ground is that one's
+          // (and never from past its ends: its round end, or its pad in under a deck)
+          const sl = s * sc, o = !cap && y < cur - 0.5 && d <= hw + VERGE + 3.5 ? this.edges[claim.getXY(fi, fj) - 1] : null;
+          if (o && !(sl <= e.held[0] + 2 && (o.a === e.a || o.b === e.a)) && !(sl >= e.len - e.held[1] - 2 && (o.a === e.b || o.b === e.b))) {
+            // (under the higher one's junction, whose surface lies on the ground: only the lower one's own carriageway
+            // digs, never its pavement or verge, nor the reach in under the higher one's edge)
+            const [od, os] = onto(o, fi * fc, fj * fc);
+            const dig = os < junctionReach(o, o.a) || os > o.len - junctionReach(o, o.b) ? d <= e.width / 2 + 0.5
+              : d <= hw + VERGE || (!o.track0 && !o.tramOnly && od > o.width / 2 - 2.5);
+            if (dig) { refineAround(fi, fj); T.fine.setXY(fi, fj, y); moved++; }
+          }
           continue;
         }
         let to = cur;
@@ -521,6 +657,7 @@ const City = {
     }
     T.fixBorders();
     this.graded = true;
+    this._claim = claim;                 // (for cutUnderDecks, once the decks have their heights)
     // ---- 4. the streets on their profiles: a point every ~4 m (the ground under them is the profile now)
     for (const e of this.edges) {
       if (!e.bridge && !e.tunnel) {
@@ -677,10 +814,14 @@ const City = {
       }
     }
     let moved = 0;
+    // (the cells round a fine point refined: one, or on a cell's side two, at a corner four)
+    const refineCell = (i, j) => { if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1 && !T.R[j * cw + i]) T.refine([j * cw + i]); };
     const refineAround = (fi, fj) => {
-      const is = fi % F === 0 ? [fi / F - 1, fi / F] : [Math.floor(fi / F)], js = fj % F === 0 ? [fj / F - 1, fj / F] : [Math.floor(fj / F)], ks = [];
-      for (const j of js) for (const i of is) if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1 && !T.R[j * cw + i]) ks.push(j * cw + i);
-      if (ks.length) T.refine(ks);
+      const i = Math.floor(fi / F), j = Math.floor(fj / F), ei = fi % F === 0, ej = fj % F === 0;
+      refineCell(i, j);
+      if (ei) refineCell(i - 1, j);
+      if (ej) refineCell(i, j - 1);
+      if (ei && ej) refineCell(i - 1, j - 1);
     };
     for (const id of ids) {
       const fi = id % T.fnx, fj = (id - fi) / T.fnx, x = fi * fc, z = fj * fc, d = bd.getXY(fi, fj), y = by.getXY(fi, fj);
@@ -825,6 +966,52 @@ const City = {
         s0 += e.len;
       }
     }
+  },
+
+  // Where a street's deck comes down to the ground at its ends, no ground rises up through it or beside it: under the
+  // deck and a verge either side the ground is no higher than the deck, and beyond that it rises again only as steeply
+  // as the side of a cutting. (The laser's ground at an abutment often stands a little above where the street's
+  // profile brings the deck down, and its 2.5 m triangles poke up through the deck's edges.) The streets' own strips
+  // on the ground stay as they are.
+  cutUnderDecks() {
+    const T = Terrain, claim = this._claim;
+    this._claim = null;
+    if (!claim || !T.R) return 0;
+    const F = T.F, fc = T.cell / F, cw = T.nx - 1;
+    const refineCell = (i, j) => { if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1 && !T.R[j * cw + i]) T.refine([j * cw + i]); };
+    let moved = 0;
+    for (const e of this.edges) {
+      if (!e.bridge || e.tunnel || e.cls === TRAMWAY) continue;
+      if (![e.a, e.b].some((n) => n.adj.some((j) => !j.e.bridge && !j.e.tunnel))) continue;     // (up in the air at both ends)
+      const hw = e.width / 2 + (e.cls >= 2 && e.cls <= 7 ? 2.2 : 1) + 1.5, R = hw + 8, P = e.pts;
+      // the deck's nearest place to each ground point round it: how far, how high, and whether past its ends (none
+      // there: the street on the ground goes on). A piece of the deck at a time, over the band round it only
+      const near = new Map();
+      for (let i = 1; i < P.length; i++) {
+        const a = P[i - 1], b = P[i], ex = b.x - a.x, ez = b.z - a.z, l2 = ex * ex + ez * ez || 1e-9;
+        const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - R) / fc)), i1 = Math.min(T.fnx - 1, Math.ceil((Math.max(a.x, b.x) + R) / fc));
+        const j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - R) / fc)), j1 = Math.min(T.fnz - 1, Math.ceil((Math.max(a.z, b.z) + R) / fc));
+        for (let fj = j0; fj <= j1; fj++) for (let fi = i0; fi <= i1; fi++) {
+          const x = fi * fc, z = fj * fc, tr = ((x - a.x) * ex + (z - a.z) * ez) / l2;
+          const t = tr < 0 ? 0 : tr > 1 ? 1 : tr, d = Math.hypot(a.x + ex * t - x, a.z + ez * t - z);
+          if (d > R) continue;
+          const k = fj * T.fnx + fi, o = near.get(k);
+          if (o === undefined || d < o.d) near.set(k, { d, y: a.y + (b.y - a.y) * t, past: (tr < 0 && i === 1) || (tr > 1 && i === P.length - 1) });
+        }
+      }
+      for (const [k, { d: bd, y: by, past }] of near) {
+        const fi = k % T.fnx, fj = (k - fi) / T.fnx;
+        if (past || claim.getXY(fi, fj) !== undefined) continue;
+        const x = fi * fc, z = fj * fc;
+        const top = by + Math.max(0, bd - hw), h = T.fine.getXY(fi, fj), cur = h !== undefined ? h : T.coarse(x, z);
+        if (cur <= top + 0.02) continue;
+        const ci = Math.floor(fi / F), cj = Math.floor(fj / F), ei = fi % F === 0, ej = fj % F === 0;
+        refineCell(ci, cj); if (ei) refineCell(ci - 1, cj); if (ej) refineCell(ci, cj - 1); if (ei && ej) refineCell(ci - 1, cj - 1);
+        T.fine.setXY(fi, fj, top); moved++;
+      }
+    }
+    if (moved) T.fixBorders();
+    return moved;
   },
 
   // ---------- the real tram tracks ----------
