@@ -1723,7 +1723,9 @@ const City = {
     const gy = (x, z) => Terrain.height(x, z);
     // (on the ground a street lies on its own profile, but where the ground is higher (the strip of a more important
     // street it runs into or alongside, as the two halves of a dual carriageway) on that, so the two join)
-    const yAt = (p, x, z) => (p.g || p.b ? Math.max(p.y, gy(x, z)) : p.y);
+    // (where it runs onto another street at a junction, on the ground there, which is that street's surface: so the
+    // two join without a step even where that one climbs across it)
+    const yAt = (p, x, z) => (p.j ? gy(x, z) : p.g || p.b ? Math.max(p.y, gy(x, z)) : p.y);
     // the sideways (right-hand) direction at point i; ends.a / ends.b replace it at the first / last point (mitred
     // joins where two streets meet end to end, already scaled for the corner)
     const norm = (pts, i, ends) => {
@@ -1742,8 +1744,9 @@ const City = {
       pts.forEach((p, i) => {
         const [rx, rz] = norm(pts, i, ends);
         for (let k = 0; k <= nc; k++) {
-          const o = o1 + (o2 - o1) * k / nc, x = p.x + rx * o, z = p.z + rz * o;
-          push(x, (down ? p.y : yAt(p, x, z)) + lift, z, g ? 1 : 0);
+          const o = o1 + (o2 - o1) * k / nc, x = p.x + rx * o, z = p.z + rz * o, y = down ? p.y : yAt(p, x, z);
+          // (lit as the ground is only where it lies on it: over a drop in the ground under its edge, as its own)
+          push(x, y + lift, z, g && y - gy(x, z) < 0.05 ? 1 : 0);
         }
       });
       for (let i = 0; i < pts.length - 1; i++) for (let k = 0; k < nc; k++) {
@@ -1758,7 +1761,7 @@ const City = {
       const base = B.P.length / 3, g = !!(pts[0] && pts[0].g);
       // (each face with vertices of its own: shared, the two faces' normals would cancel out and leave it unlit)
       for (let f = 0; f < 2; f++) pts.forEach((p, i) => {
-        const [rx, rz] = norm(pts, i, ends), x = p.x + rx * o, z = p.z + rz * o, y = p.y;
+        const [rx, rz] = norm(pts, i, ends), x = p.x + rx * o, z = p.z + rz * o, y = p.g ? yAt(p, x, z) : p.y;
         push(x, y + y2, z); push(x, y + y1, z);
       });
       const back = base + 2 * pts.length;
@@ -1786,12 +1789,30 @@ const City = {
         if (i === run0) continue;
         const base = B.P.length / 3, n = i - run0 + 1;
         for (let f = 0; f < 2; f++) for (let k = run0; k <= i; k++) {
-          const [x, fy, z] = foot[k], y = pts[k].y + top;
+          const [x, fy, z] = foot[k], y = yAt(pts[k], x, z) + top;
           push(x, y, z); push(x, Math.min(fy, y), z);
         }
         const back = base + 2 * n;
         for (let k = 0; k < n - 1; k++) { const a = base + 2 * k, b = back + 2 * k; B.I.push(a, a + 1, a + 2, a + 1, a + 3, a + 2, b, b + 2, b + 1, b + 1, b + 2, b + 3); }
       }
+    };
+    // a pavement's end closed off: a face across it at point i, from offset o1 to o2, seen from both sides
+    const endWall = (pts, i, o1, o2) => {
+      col.setHex(KERB);
+      const p = pts[i], [rx, rz] = norm(pts, i), base = B.P.length / 3;
+      for (let f = 0; f < 2; f++) for (const o of [o1, o2]) {
+        const x = p.x + rx * o, z = p.z + rz * o, y = yAt(p, x, z);
+        push(x, y + 0.3, z); push(x, y - 0.15, z);
+      }
+      B.I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 6, base + 5, base + 5, base + 6, base + 7);
+    };
+    // a vertical face along points on the ground (x, z), from y1 to y2 above it, seen from both sides
+    const groundWall = (pts, y1, y2) => {
+      col.setHex(KERB);
+      const base = B.P.length / 3;
+      for (let f = 0; f < 2; f++) for (const p of pts) { const y = gy(p.x, p.z); push(p.x, y + y2, p.z); push(p.x, y + y1, p.z); }
+      const back = base + 2 * pts.length;
+      for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i, j = back + 2 * i; B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, j, j + 2, j + 1, j + 1, j + 2, j + 3); }
     };
     // a flat outline filled in (it may be concave), each triangle turned to face up
     const fan = (c, ring, hex) => {
@@ -1847,7 +1868,10 @@ const City = {
       const out = [], step = 4, n = Math.max(1, Math.ceil((s1 - s0) / step));
       for (let k = 0; k <= n; k++) {
         const s = s0 + (s1 - s0) * k / n, q = e.poly.at(s);
-        out.push(e.bridge ? { x: q.x, z: q.z, y: q.y, b: true } : { x: q.x, z: q.z, y: this.profY(e, s), g: true });
+        // (j: on another street's strip at a junction (e.held), so on the ground there: only where it is held, never
+        // at an end that merely meets a deck or carries on into the next piece of the same street)
+        const h = e.held, j = !!h && ((h[0] > 0 && s < h[0] + 1) || (h[1] > 0 && s > e.len - h[1] - 1));
+        out.push(e.bridge ? { x: q.x, z: q.z, y: q.y, b: true } : { x: q.x, z: q.z, y: this.profY(e, s), g: true, j });
       }
       return out;
     };
@@ -1871,10 +1895,16 @@ const City = {
     };
     const roadsAt = (n) => n.adj.filter((j) => road(j.e));
     // ---------- junctions ----------
-    // Where three or more streets meet, each is cut back to where its edges cross its neighbours' and the gap is
-    // filled with one junction surface; where two meet end to end, the two strips are mitred into each other.
+    // Where three or more streets meet (or two at a sharp angle), each is cut back to where its corners with its
+    // neighbours end, and the gap is filled with one junction surface; where two meet end to end, the two strips are
+    // mitred into each other. A corner between two streets is rounded as kerbs are built, the tighter the smaller the
+    // street, and the pavement (or the verge) goes round it; along the straight side of a T it carries straight on.
     const key = (e, atA) => e.id * 2 + (atA ? 0 : 1);
     const trim = new Map(), miter = new Map(), junctions = [];
+    // where each side of a street's pavement starts at a junction (key -> { side: [metres from the node, whether a
+    // corner's pavement carries on from it there] }; side as offsets go: 1 right of the street's way, -1 left), and the
+    // pieces round the corners and across the straight sides
+    const paveFrom = new Map(), cornerPieces = [];
     const ground = (e, x, z, s) => (e.bridge ? e.poly.at(s).y : this.profY(e, s));
     const inside = (r, x, z) => {
       let c = false;
@@ -1908,13 +1938,30 @@ const City = {
       const corners = r.filter((p) => !p.kerb);
       return corners.length >= 3 && !crosses(corners) ? corners : hull(corners);
     };
+    // a point o metres out beyond an arm's kerb on side sd (1: towards the next arm round, -1: the one before), d metres
+    // out from the node
+    const kerbAt = (a, d, sd, o = 0) => {
+      const q = a.e.poly.at(a.atA ? d : a.e.len - d), ox = a.atA ? q.dx : -q.dx, oz = a.atA ? q.dz : -q.dz;
+      return { x: q.x - oz * (a.w + o) * sd, z: q.z + ox * (a.w + o) * sd };
+    };
+    // a rounded corner's kerb (o = 0), or the back of its pavement or verge (o metres out): from a's kerb, sa along it,
+    // round to b's, sb along it. On the circle that touches both kerbs (as straight lines from the node), its ends put
+    // where the streets' own kerbs are there, the difference spread along it
+    const arcOf = (n, c, o) => {
+      const { a, b, R, phi } = c, r = Math.max(0, R - o), N = Math.max(3, Math.ceil((Math.PI - phi) / 0.2));
+      const cx = n.x - a.uz * (a.w + R) + a.ux * c.sa, cz = n.z + a.ux * (a.w + R) + a.uz * c.sa, t0 = a.ang - Math.PI / 2;
+      const pts = [];
+      for (let k = 0; k <= N; k++) { const t = t0 - (Math.PI - phi) * k / N; pts.push({ x: cx + r * Math.cos(t), z: cz + r * Math.sin(t) }); }
+      const A = kerbAt(a, c.sa, 1, o), Bk = kerbAt(b, c.sb, -1, o), ax = A.x - pts[0].x, az = A.z - pts[0].z, bx = Bk.x - pts[N].x, bz = Bk.z - pts[N].z;
+      return pts.map((p, k) => ({ x: p.x + ax * (1 - k / N) + bx * k / N, z: p.z + az * (1 - k / N) + bz * k / N }));
+    };
     for (const n of this.nodes) {
       const js = roadsAt(n);
       if (js.length < 2) continue;
       const arms = js.map((j) => {
         const e = j.e, atA = j.fwd, s = atA ? Math.min(6, e.len / 2) : Math.max(e.len - 6, e.len / 2), q = e.poly.at(s);
         let ux = q.x - n.x, uz = q.z - n.z; const L = Math.hypot(ux, uz) || 1; ux /= L; uz /= L;
-        return { e, atA, ux, uz, w: e.width / 2, ang: Math.atan2(uz, ux) };
+        return { e, atA, ux, uz, w: e.width / 2, ang: Math.atan2(uz, ux), max: Math.min(e.len * 0.45, 30), pave: hasPavement(e), verge: !hasPavement(e) && e.cls !== PED };
       });
       if (arms.length === 2 && arms[0].e !== arms[1].e && arms[0].ux * -arms[1].ux + arms[0].uz * -arms[1].uz > 0.2) {
         // a bend or a change of street: one mitred join
@@ -1927,29 +1974,51 @@ const City = {
         continue;
       }
       arms.sort((a, b) => a.ang - b.ang);
-      const m = arms.length;
+      const m = arms.length, air = arms.some((a) => a.e.bridge);
+      // the corners, each between an arm and the next one round: rounded (round), across the straight side of a T or
+      // round the outside of a bend (straight), or where the two meet at a sharp angle, or up on a deck (sharp)
+      const cs = arms.map((a, i) => {
+        const b = arms[(i + 1) % m];
+        let phi = b.ang - a.ang; if (phi <= 0) phi += 2 * Math.PI;
+        const c = { a, b, phi, kind: phi >= Math.PI - 0.2 ? 'straight' : 'sharp' };
+        if (!air && phi > 0.45 && phi < Math.PI - 0.2 && a.e.cls !== PED && b.e.cls !== PED) {
+          const co = Math.cos(phi), si = Math.sin(phi);
+          // (no bigger than lets the curve end well within either street)
+          const R = Math.min(CORNER_R[a.e.cls], CORNER_R[b.e.cls], ((a.max - 0.5) * si - b.w - a.w * co) / (1 + co), ((b.max - 0.5) * si - a.w - b.w * co) / (1 + co));
+          if (R >= 1) Object.assign(c, { kind: 'round', R, sa: (b.w + R + (a.w + R) * co) / si, sb: (a.w + R + (b.w + R) * co) / si });
+        }
+        return c;
+      });
+      // each arm cut back past the corners either side of it
       for (let i = 0; i < m; i++) {
         const a = arms[i];
         let t = 0;
-        for (const b of [arms[(i + m - 1) % m], arms[(i + 1) % m]]) {
+        for (const [c, along] of [[cs[(i + m - 1) % m], 'sb'], [cs[i], 'sa']]) {
+          if (c.kind === 'round') { t = Math.max(t, c[along]); continue; }
+          const b = c.a === a ? c.b : c.a;
           if (b === a) continue;
-          const c = clamp(a.ux * b.ux + a.uz * b.uz, -1, 1), sn = Math.sqrt(1 - c * c);
-          t = Math.max(t, sn < 0.25 ? a.w + b.w : (b.w + a.w * c) / sn);
+          const co = clamp(a.ux * b.ux + a.uz * b.uz, -1, 1), sn = Math.sqrt(1 - co * co);
+          t = Math.max(t, sn < 0.25 ? a.w + b.w : (b.w + a.w * co) / sn);
         }
-        a.t = clamp(t + 0.3, 1, Math.min(a.e.len * 0.45, 30));
+        a.t = clamp(t + 0.3, 1, a.max);
         trim.set(key(a.e, a.atA), a.t);
       }
-      // the junction surface: round the trimmed ends in order, in the biggest street's surface
-      // (corners where the strips really end, on a curving street too; between two neighbours, the point where
-      // their kerbs meet, so the surface doesn't cut across the ground in the wedge between them)
+      // the junction surface: round the trimmed ends in order, in the biggest street's surface (corners where the
+      // strips really end, on a curving street too; between two neighbours the corner's kerb, or the point where their
+      // kerbs meet, so the surface doesn't cut across the ground in the wedge between them)
       const ring = [];
       for (const a of arms) {
         const s = a.atA ? a.t : a.e.len - a.t, q = a.e.poly.at(s), ox = a.atA ? q.dx : -q.dx, oz = a.atA ? q.dz : -q.dz;
         a.c = [-1, 1].map((sd) => ({ x: q.x - oz * a.w * sd, z: q.z + ox * a.w * sd, ox, oz }));
       }
       for (let i = 0; i < m; i++) {
-        const a = arms[i], b = arms[(i + 1) % m];
+        const c = cs[i], a = c.a, b = c.b;
         for (const p of a.c) ring.push({ x: p.x, z: p.z, y: ground(a.e, p.x, p.z, a.atA ? a.t : a.e.len - a.t) + 0.15 });
+        if (c.kind === 'round') {
+          c.kerb = arcOf(n, c, 0);
+          for (const p of c.kerb) ring.push({ x: p.x, z: p.z, y: Terrain.height(p.x, p.z) + 0.15, kerb: true });
+          continue;
+        }
         if (m < 2 || b === a) continue;
         // kerb lines back from a's left corner and b's right corner towards the node: Ca - s·oa = Cb - r·ob
         const A = a.c[1], Bc = b.c[0], den = -A.ox * Bc.oz + A.oz * Bc.ox;
@@ -1962,8 +2031,25 @@ const City = {
         }
       }
       const top = arms.reduce((p, a) => (a.e.cls < p.cls ? a.e : p), arms[0].e);
-      const cy = ring.reduce((p, q) => p + q.y, 0) / ring.length, onGround = !arms.some((a) => a.e.bridge);
-      junctions.push({ c: { x: n.x, z: n.z, y: onGround ? n.y + 0.15 : cy }, ring: untangle(ring), top, g: onGround });
+      const cy = ring.reduce((p, q) => p + q.y, 0) / ring.length, onGround = !air, outline = untangle(ring);
+      junctions.push({ c: { x: n.x, z: n.z, y: onGround ? n.y + 0.15 : cy }, ring: outline, top, g: onGround });
+      // the pavements and verges at the corners (only where the outline kept its kerbs: otherwise the pavements just
+      // stop short of the junction, as at a sharp corner)
+      const whole = outline === ring;
+      const startOf = (a, c, along) => (whole && c.kind === 'round' ? [c[along], c.a.pave || c.b.pave] : whole && c.kind === 'straight' && c.a.pave && c.b.pave && c.phi < Math.PI + 1.2 ? [a.t, true] : [a.t + 0.4, false]);
+      for (let i = 0; i < m; i++) {
+        const a = arms[i], next = startOf(a, cs[i], 'sa'), prev = startOf(a, cs[(i + m - 1) % m], 'sb');
+        paveFrom.set(key(a.e, a.atA), { [a.atA ? 1 : -1]: next, [a.atA ? -1 : 1]: prev });
+      }
+      if (!whole) continue;
+      for (const c of cs) {
+        const { a, b } = c;
+        if (c.kind === 'round' && (a.pave || b.pave)) cornerPieces.push({ x: n.x, z: n.z, pave: true, inner: c.kerb, outer: arcOf(n, c, 2.2), open: [a.pave, b.pave] });
+        else if (c.kind === 'round' && (a.verge || b.verge)) cornerPieces.push({ x: n.x, z: n.z, pave: false, inner: c.kerb, outer: arcOf(n, c, 1) });
+        else if (c.kind === 'straight' && a.pave && b.pave && c.phi < Math.PI + 1.2) {
+          cornerPieces.push({ x: n.x, z: n.z, pave: true, inner: [kerbAt(a, a.t, 1), kerbAt(b, b.t, -1)], outer: [kerbAt(a, a.t, 1, 2.2), kerbAt(b, b.t, -1, 2.2)], open: [true, true] });
+        }
+      }
     }
     // where the junction surfaces lie, for keeping pavements off them
     const JG = 32, jgrid = new Map();
@@ -1981,8 +2067,13 @@ const City = {
       return !!l && l.some((k) => inside(junctions[k].ring, x, z));
     };
     const endsOf = (e, s0, s1) => ({ a: s0 < 0.01 ? miter.get(key(e, true)) : null, b: s1 > e.len - 0.01 ? miter.get(key(e, false)) : null });
-    // how far back from a junction the pavements stop
-    const cut = (e, n) => (trim.get(key(e, n === e.a)) || 0) + (trim.has(key(e, n === e.a)) ? 0.4 : 0);
+    // where one side of a street's pavement starts at end atA (metres from that end), and whether a corner's
+    // pavement carries on from it there; by default a little short of the junction surface, if there is one
+    const paveStart = (e, atA, side) => {
+      const f = paveFrom.get(key(e, atA));
+      if (f) return f[side];
+      return trim.has(key(e, atA)) ? [trim.get(key(e, atA)) + 0.4, false] : [0, false];
+    };
     // street bridges side by side (the two carriageways of a dual road, a ramp beside the main deck): one structure,
     // with no parapets between them. besideDeck(e, side): the gap to a deck on that side (-1: left, 1: right), or null
     const decks = this.edges.filter((e) => e.bridge && !e.tunnel && road(e));
@@ -2307,19 +2398,27 @@ const City = {
         B = SH; flatStrip(pts, -w - 0.3, -w, L - 0.02, PAVING, false, ends); flatStrip(pts, w, w + 0.3, L - 0.02, PAVING, false, ends);
         B = RANKS[rank(e.cls)];
       } else if (hasPavement(e)) {
-        // raised pavements, stopping short of the junctions at both ends
-        const s0 = Math.min(cut(e, e.a), e.len / 2), s1 = Math.max(e.len - cut(e, e.b), e.len / 2);
-        if (s1 - s0 > 1) {
-          B = RANKS[0];
-          for (const side of [-1, 1]) for (const [r0, r1] of paveRuns(e, side, s0, s1)) {
+        // raised pavements either side, from where the junction's corners leave off (or a little short of the junction
+        // surface, or on round a bend into the next street's); where one stops short it is closed off
+        B = RANKS[0];
+        for (const side of [-1, 1]) {
+          const [fa, ca] = paveStart(e, true, side), [fb, cb] = paveStart(e, false, side);
+          const s0 = Math.min(fa, e.len / 2), s1 = Math.max(e.len - fb, e.len / 2);
+          if (s1 - s0 < 1) continue;
+          for (const [r0, r1] of paveRuns(e, side, s0, s1)) {
             const sp = dense(e, r0, r1), a = side * w, b = side * (w + 2.2), en = endsOf(e, r0, r1);
             flatStrip(sp, Math.min(a, b), Math.max(a, b), L + 0.15, PAVE, false, en);
             wall(sp, a, L - 0.02, L + 0.15, KERB, en);
             wall(sp, b, L - 0.3, L + 0.15, KERB, en);
+            if (!(en.a || (ca && Math.abs(r0 - fa) < 0.05))) endWall(sp, 0, a, b);
+            if (!(en.b || (cb && Math.abs(r1 - (e.len - fb)) < 0.05))) endWall(sp, sp.length - 1, a, b);
           }
-          B = RANKS[rank(e.cls)];
         }
-      } else { B = SH; flatStrip(pts, -w - 1, w + 1, L - 0.03, SHOULDER, false, ends); B = RANKS[rank(e.cls)]; }
+        B = RANKS[rank(e.cls)];
+      } else {
+        // a verge either side, from end to end (the junction surfaces cover it where it runs into one)
+        B = SH; flatStrip(dense(e), -w - 1, w + 1, L - 0.03, SHOULDER, false, endsOf(e, 0, e.len)); B = RANKS[rank(e.cls)];
+      }
       // dashed centre line on two-way main roads and streets
       if (e.cls <= 4 && !e.oneway && e.len > 12) {
         let acc = 0;
@@ -2448,6 +2547,26 @@ const City = {
         flatStrip(run, -1.15, 1.15, 0.3, SLEEPERS);
         for (const o of [-0.8, 0.71]) flatStrip(run, o, o + 0.09, 0.42, RAIL);
       }
+    }
+    // round the junctions' corners, the pavements (or verges), and the pavements across their straight sides: on the
+    // ground, between the kerb and the back of the pavement, each triangle turned to face up
+    for (const k of cornerPieces) {
+      useTile(k.x, k.z); B = k.pave ? RANKS[0] : SH;
+      col.setHex(k.pave ? PAVE : SHOULDER);
+      const n = k.inner.length, base = B.P.length / 3, up = k.pave ? 0.3 : 0.12;
+      for (let i = 0; i < n; i++) for (const p of [k.inner[i], k.outer[i]]) push(p.x, gy(p.x, p.z) + up, p.z, 1);
+      for (let i = 0; i < n - 1; i++) {
+        const q = base + 2 * i;
+        for (const [u, v, t] of [[q, q + 1, q + 2], [q + 2, q + 1, q + 3]]) {
+          const P = B.P, ax = P[3 * u], az = P[3 * u + 2], bx = P[3 * v], bz = P[3 * v + 2], cx = P[3 * t], cz = P[3 * t + 2];
+          const face = (bz - az) * (cx - ax) - (bx - ax) * (cz - az) > 0;
+          B.I.push(u, face ? v : t, face ? t : v);
+        }
+      }
+      if (!k.pave) continue;
+      groundWall(k.inner, 0.13, 0.3); groundWall(k.outer, -0.15, 0.3);
+      if (!k.open[0]) groundWall([k.inner[0], k.outer[0]], -0.15, 0.3);
+      if (!k.open[1]) groundWall([k.inner[n - 1], k.outer[n - 1]], -0.15, 0.3);
     }
     // the junction surfaces
     for (const j of junctions) {
