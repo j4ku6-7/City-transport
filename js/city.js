@@ -53,6 +53,7 @@ const City = {
     this.indexEdges();
     this.shapeBridges();
     this.indexEdges();
+    this.gradeRails();
     this.loadTrams();
     this.baseEdges = this.edges.length;          // (the save stamp counts only these: see Game.dataStamp)
     this.fillTrackGaps();
@@ -345,26 +346,7 @@ const City = {
     // ---- 2. each road's profile: the ground every ~2 m (the middle of three readings across, so a kerb or a
     // ditch doesn't count), smoothed; held at junctions already settled by a more important road. Bridges and
     // tunnels don't count the ground (the deck is shaped later; their ends are on the profile)
-    const solve = (w, g, lam) => {
-      const n = w.length, d0 = new Float64Array(n), d1 = new Float64Array(n), d2 = new Float64Array(n), b = new Float64Array(n);
-      for (let i = 0; i < n; i++) { d0[i] = w[i] + 1e-6; b[i] = (w[i] + 1e-6) * g[i]; }
-      const c = [1, -2, 1];
-      for (let k = 1; k < n - 1; k++) for (let a = 0; a < 3; a++) for (let q = a; q < 3; q++) {
-        const i = k - 1 + a, v = lam * c[a] * c[q];
-        if (q === a) d0[i] += v; else if (q - a === 1) d1[i] += v; else d2[i] += v;
-      }
-      // the banded system, by LDLᵀ
-      const D = new Float64Array(n), l1 = new Float64Array(n), l2 = new Float64Array(n), y = new Float64Array(n);
-      for (let i = 0; i < n; i++) {
-        if (i >= 2) l2[i] = d2[i - 2] / D[i - 2];
-        if (i >= 1) l1[i] = (d1[i - 1] - (i >= 2 ? l2[i] * D[i - 2] * l1[i - 1] : 0)) / D[i - 1];
-        D[i] = d0[i] - (i >= 1 ? l1[i] * l1[i] * D[i - 1] : 0) - (i >= 2 ? l2[i] * l2[i] * D[i - 2] : 0);
-        y[i] = b[i] - (i >= 1 ? l1[i] * y[i - 1] : 0) - (i >= 2 ? l2[i] * y[i - 2] : 0);
-      }
-      for (let i = 0; i < n; i++) y[i] /= D[i];
-      for (let i = n - 1; i >= 0; i--) y[i] -= (i + 1 < n ? l1[i + 1] * y[i + 1] : 0) + (i + 2 < n ? l2[i + 2] * y[i + 2] : 0);
-      return y;
-    };
+    const solve = (w, g, lam) => this.smoothSolve(w, g, lam);
     for (const items of roads) {
       const w = [], g = [], at = [], also = new Map(), G = [], ds = [];   // G: the steepest it may be; ds: the way from the sample before   // at: [item, k, m] of each sample; also: the joints, as the next street's k = 0
       items.forEach((it, ii) => {
@@ -541,6 +523,167 @@ const City = {
       }
       this.edgeHeights(e);
     }
+    return moved;
+  },
+  // the smoothest profile through readings g (weights w): least squares with a penalty lam on bending
+  smoothSolve(w, g, lam) {
+    const n = w.length, d0 = new Float64Array(n), d1 = new Float64Array(n), d2 = new Float64Array(n), b = new Float64Array(n);
+    for (let i = 0; i < n; i++) { d0[i] = w[i] + 1e-6; b[i] = (w[i] + 1e-6) * g[i]; }
+    const c = [1, -2, 1];
+    for (let k = 1; k < n - 1; k++) for (let a = 0; a < 3; a++) for (let q = a; q < 3; q++) {
+      const i = k - 1 + a, v = lam * c[a] * c[q];
+      if (q === a) d0[i] += v; else if (q - a === 1) d1[i] += v; else d2[i] += v;
+    }
+    // the banded system, by LDLᵀ
+    const D = new Float64Array(n), l1 = new Float64Array(n), l2 = new Float64Array(n), y = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      if (i >= 2) l2[i] = d2[i - 2] / D[i - 2];
+      if (i >= 1) l1[i] = (d1[i - 1] - (i >= 2 ? l2[i] * D[i - 2] * l1[i - 1] : 0)) / D[i - 1];
+      D[i] = d0[i] - (i >= 1 ? l1[i] * l1[i] * D[i - 1] : 0) - (i >= 2 ? l2[i] * l2[i] * D[i - 2] : 0);
+      y[i] = b[i] - (i >= 1 ? l1[i] * y[i - 1] : 0) - (i >= 2 ? l2[i] * y[i - 2] : 0);
+    }
+    for (let i = 0; i < n; i++) y[i] /= D[i];
+    for (let i = n - 1; i >= 0; i--) y[i] -= (i + 1 < n ? l1[i + 1] * y[i + 1] : 0) + (i + 2 < n ? l2[i + 2] * y[i + 2] : 0);
+    return y;
+  },
+  // ---------- railways graded ----------
+  // A railway is laid smooth: no steeper than 3.5 % (a siding 5 %), its bumps ironed out over a hundred metres and
+  // more, and the ground cut or filled to it: level under the bed, eased back into the slope either side. Where a
+  // piece of track meets another the two are at one height; at a level crossing the track is at the street's. The
+  // ground of a street stays as the street has it. Tracks on bridges and in tunnels aren't graded (their ends are).
+  RAIL_BED: 2.4,                   // metres either side of the track: the level bed
+  RAIL_SIDE: 6,                    // and beyond it, the slope back to the ground around
+  gradeRails() {
+    const T = Terrain, F = T.F, fc = T.cell / F, cw = T.nx - 1, H = 2;
+    const rails = (this.map.rails || []).filter(([fl, f]) => !(fl & 6) && f.length >= 4).map(([fl, f]) => {
+      const P = [];
+      for (let i = 0; i < f.length; i += 2) P.push({ x: f[i] / 10, z: f[i + 1] / 10 });
+      let L = 0;
+      for (let i = 1; i < P.length; i++) L += Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z);
+      return { siding: !!(fl & 1), P, L };
+    }).filter((r) => r.L > 4);
+    // main lines first, the longest first: a joint they settle, later pieces keep to
+    rails.sort((a, b) => a.siding - b.siding || b.L - a.L);
+    const fixed = new Map(), key = (p) => Math.round(p.x / 1.5) * 100000 + Math.round(p.z / 1.5);
+    // is (x, z) on a street (not one up on a bridge): the street pieces round each 50 m cell, gathered once
+    const SG = this.G, cells = new Map();
+    const segsAt = (ci, cj) => {
+      const k = ci * 100000 + cj;
+      let out = cells.get(k);
+      if (out) return out;
+      out = [];
+      const seen = new Set();
+      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+        const l = this.grid.get((ci + di) * 100000 + cj + dj);
+        if (!l) continue;
+        for (let q = 0; q < l.length; q += 2) {
+          const e = this.edges[l[q]], i = l[q + 1], id = l[q] * 4096 + i;
+          if (e.bridge || e.tunnel || e.cls === TRAMWAY || seen.has(id)) continue;
+          seen.add(id);
+          out.push(e.pts[i].x, e.pts[i].z, e.pts[i + 1].x, e.pts[i + 1].z, e.width / 2 + 0.5);
+        }
+      }
+      cells.set(k, out);
+      return out;
+    };
+    const street = (x, z) => {
+      const L = segsAt(Math.floor(x / SG), Math.floor(z / SG));
+      for (let q = 0; q < L.length; q += 5) {
+        const ax = L[q], az = L[q + 1], dx = L[q + 2] - ax, dz = L[q + 3] - az, h = L[q + 4];
+        const t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1e-9), 0, 1), px = ax + dx * t - x, pz = az + dz * t - z;
+        if (px * px + pz * pz < h * h) return true;
+      }
+      return false;
+    };
+    for (const r of rails) {
+      // samples every ~2 m: the ground (the middle of three readings across the bed), held at settled joints and
+      // at the streets it crosses
+      const S = [], X = [], Z = [], w = [], g = [];
+      let acc = 0;
+      for (let i = 0; i < r.P.length - 1; i++) {
+        const a = r.P[i], b = r.P[i + 1], l = Math.hypot(b.x - a.x, b.z - a.z), m = Math.max(1, Math.ceil(l / H));
+        if (l < 1e-6) continue;
+        const nx = -(b.z - a.z) / l, nz = (b.x - a.x) / l;
+        for (let k = (S.length ? 1 : 0); k <= m; k++) {
+          const x = lerp(a.x, b.x, k / m), z = lerp(a.z, b.z, k / m);
+          const y0 = T.height(x, z), y1 = T.height(x + nx * 2, z + nz * 2), y2 = T.height(x - nx * 2, z - nz * 2);
+          S.push(acc + l * k / m); X.push(x); Z.push(z);
+          g.push(Math.max(Math.min(y0, y1), Math.min(Math.max(y0, y1), y2))); w.push(1);
+        }
+        acc += l;
+      }
+      const n = S.length;
+      if (n < 3) continue;
+      for (let i = 0; i < n; i++) {
+        if (!T.inside(X[i], Z[i])) w[i] = 0.02;                       // (off the map: no ground to go by)
+        else if (street(X[i], Z[i])) { w[i] = 1e6; g[i] = T.height(X[i], Z[i]); }
+      }
+      for (const i of [0, n - 1]) { const k = key({ x: X[i], z: Z[i] }); if (fixed.has(k)) { w[i] = 1e6; g[i] = fixed.get(k); } }
+      const Ls = r.siding ? 60 : 130, lam = Math.pow(Ls / (2 * Math.PI * H), 4), G = r.siding ? 0.05 : 0.035;
+      let Y = this.smoothSolve(w, g, lam);
+      for (let pass = 0; pass < 3; pass++) Y = this.smoothSolve(w.map((x, i) => (x >= 1e6 ? x : x / (1 + ((g[i] - Y[i]) / 1.5) ** 2))), g, lam);
+      // no steeper than G: an even ramp between cutting the crest and filling the dip, and within G of what holds
+      const Up = Float64Array.from(Y), Lo = Float64Array.from(Y), A = new Float64Array(n).fill(Infinity), B = new Float64Array(n).fill(-Infinity);
+      for (let i = 0; i < n; i++) if (w[i] >= 1e6) { A[i] = B[i] = g[i]; }
+      for (let i = 1; i < n; i++) { const d = G * (S[i] - S[i - 1]); Up[i] = Math.min(Up[i], Up[i - 1] + d); Lo[i] = Math.max(Lo[i], Lo[i - 1] - d); A[i] = Math.min(A[i], A[i - 1] + d); B[i] = Math.max(B[i], B[i - 1] - d); }
+      for (let i = n - 2; i >= 0; i--) { const d = G * (S[i + 1] - S[i]); Up[i] = Math.min(Up[i], Up[i + 1] + d); Lo[i] = Math.max(Lo[i], Lo[i + 1] - d); A[i] = Math.min(A[i], A[i + 1] + d); B[i] = Math.max(B[i], B[i + 1] - d); }
+      const Zp = new Float64Array(n);
+      for (let i = 0; i < n; i++) { const z = (Up[i] + Lo[i]) / 2; Zp[i] = B[i] > A[i] ? (A[i] + B[i]) / 2 : clamp(z, B[i], A[i]); }
+      Y = this.smoothSolve(w.map((x) => (x >= 1e6 ? x : 1)), Array.from(Zp, (z, i) => (w[i] >= 1e6 ? g[i] : z)), Math.pow(Ls * 0.4 / (2 * Math.PI * H), 4));
+      for (const i of [0, n - 1]) { const k = key({ x: X[i], z: Z[i] }); if (!fixed.has(k)) fixed.set(k, Y[i]); }
+      r.S = S; r.X = X; r.Z = Z; r.Y = Y;
+    }
+    // ---- the ground to the profiles: each track's bed, nearest track first; the slopes beside eased into the
+    // ground (where two tracks' slopes meet, the one nearer has it)
+    // (each ground point: how far it is from the nearest track, and that track's height there)
+    const BED = this.RAIL_BED, R = BED + this.RAIL_SIDE, bd = new FineStore(T.fnx, T.fnz, F), by = new FineStore(T.fnx, T.fnz, F), ids = [];
+    for (const r of rails) {
+      if (!r.Y) continue;
+      const n = r.S.length, Rr = r.siding ? R - 2 : R;
+      // (a stretch of up to five samples at a time: one box of ground points round it)
+      for (let i0 = 0; i0 < n - 1; i0 += 5) {
+        const i1 = Math.min(n - 1, i0 + 5);
+        let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+        for (let i = i0; i <= i1; i++) { x0 = Math.min(x0, r.X[i]); x1 = Math.max(x1, r.X[i]); z0 = Math.min(z0, r.Z[i]); z1 = Math.max(z1, r.Z[i]); }
+        const gi0 = Math.max(0, Math.floor((x0 - Rr) / fc)), gi1 = Math.min(T.fnx - 1, Math.ceil((x1 + Rr) / fc));
+        const gj0 = Math.max(0, Math.floor((z0 - Rr) / fc)), gj1 = Math.min(T.fnz - 1, Math.ceil((z1 + Rr) / fc));
+        for (let fj = gj0; fj <= gj1; fj++) for (let fi = gi0; fi <= gi1; fi++) {
+          const x = fi * fc, z = fj * fc;
+          let dbest = Rr * Rr, ybest = 0, hit = false;
+          for (let i = i0; i < i1; i++) {
+            const ax = r.X[i], az = r.Z[i], ex = r.X[i + 1] - ax, ez = r.Z[i + 1] - az, l2 = ex * ex + ez * ez || 1e-9;
+            const dot = (x - ax) * ex + (z - az) * ez;
+            // (not round the ends of the track, past its last point: the bed stops there)
+            if ((i === 0 && dot < 0) || (i === n - 2 && dot > l2)) continue;
+            const t = dot < 0 ? 0 : dot > l2 ? 1 : dot / l2, px = ax + ex * t - x, pz = az + ez * t - z, d2 = px * px + pz * pz;
+            if (d2 < dbest) { dbest = d2; ybest = r.Y[i] + (r.Y[i + 1] - r.Y[i]) * t; hit = true; }
+          }
+          if (!hit) continue;
+          const d = Math.sqrt(dbest), o = bd.getXY(fi, fj);
+          if (o === undefined) ids.push(fj * T.fnx + fi);
+          if (o === undefined || d < o) { bd.setXY(fi, fj, r.siding ? d + 0.5 : d); by.setXY(fi, fj, ybest); }
+        }
+      }
+    }
+    let moved = 0;
+    const refineAround = (fi, fj) => {
+      const is = fi % F === 0 ? [fi / F - 1, fi / F] : [Math.floor(fi / F)], js = fj % F === 0 ? [fj / F - 1, fj / F] : [Math.floor(fj / F)], ks = [];
+      for (const j of js) for (const i of is) if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1 && !T.R[j * cw + i]) ks.push(j * cw + i);
+      if (ks.length) T.refine(ks);
+    };
+    for (const id of ids) {
+      const fi = id % T.fnx, fj = (id - fi) / T.fnx, x = fi * fc, z = fj * fc, d = bd.getXY(fi, fj), y = by.getXY(fi, fj);
+      if (!T.inside(x, z)) continue;
+      const cur = T.fine.getXY(fi, fj) ?? T.coarse(x, z);
+      let to = cur;
+      if (d <= BED) to = y;
+      else { const t = (d - BED) / this.RAIL_SIDE; to = y + (cur - y) * t * t * (3 - 2 * t); }
+      if (Math.abs(to - cur) < 0.06) continue;
+      if (street(x, z)) continue;
+      refineAround(fi, fj);
+      T.fine.setXY(fi, fj, to); moved++;
+    }
+    T.fixBorders();
     return moved;
   },
   // a street's height s metres along it: on its graded profile (level across), else its own points
