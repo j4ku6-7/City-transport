@@ -14,7 +14,7 @@ FINE_TOL (embankments, ramps, cuttings, river banks).
 Coordinates: x = metres east, z = metres south of the map's north-west corner, stored in decimetres.
 OpenStreetMap data © OpenStreetMap contributors, ODbL.
 """
-import base64, hashlib, io, json, math, os, sys, time, urllib.parse, urllib.request
+import base64, collections, hashlib, io, json, math, os, sys, time, urllib.parse, urllib.request
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -564,6 +564,68 @@ def refresh_rails(key):
     print(f"  {key}: {len(rails)} railway lines, {sum(1 for r in rails if r[0] & 4)} of them bridges, {sum(1 for r in rails if r[0] & 2)} tunnels", flush=True)
 
 
+# a bridge's build, from OSM's bridge:structure (on the bridge's outline, man_made=bridge, or on the way itself):
+# what the game builds under the deck
+BRIDGE_KINDS = {"beam": 1, "girder": 1, "humpback": 1, "simple-suspension": 1, "arch": 2, "truss": 3, "cable-stayed": 4,
+                "suspension": 5, "floating": 1, "cantilever": 1}
+
+
+def refresh_bridges(key):
+    """the bridges' outlines and how each is built (arch, truss, beam ...), for a city already baked:
+    bridges: [[kind, name, ring or line (flat), material]] (kind 0: not known)"""
+    C = CITIES[key]
+    P = Proj(C["bbox"])
+    path = os.path.join(ROOT, "data", key + ".js")
+    with open(path) as f:
+        head, body = f.read().split("] = ", 1)
+    out = json.loads(body.rstrip().rstrip(";"))
+    s, w, n, e = C["bbox"]
+    q = (f'[out:json][timeout:120][bbox:{s},{w},{n},{e}];'
+         '(way[man_made=bridge];relation[man_made=bridge];way[bridge]["bridge:structure"];);out tags geom;')
+    cache = os.path.join(OSM_CACHE, key + "-bridges-" + hashlib.sha1(q.encode()).hexdigest()[:10] + ".json")
+    os.makedirs(OSM_CACHE, exist_ok=True)
+    if os.path.exists(cache):
+        j = json.load(open(cache))
+    else:
+        data = urllib.parse.urlencode({"data": q}).encode()
+        servers = ([OVERPASS_CH] if C.get("lidar") == "ch" else []) + OVERPASS
+        for attempt in range(6):
+            url = servers[attempt % len(servers)]
+            try:
+                print(f"  overpass ({url.split('/')[2]})…", flush=True)
+                with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=UA), timeout=200) as r:
+                    raw = r.read()
+                j = json.loads(raw)
+                open(cache, "wb").write(raw)
+                break
+            except Exception as ex:
+                print("   failed:", ex, flush=True)
+                time.sleep(10 + 10 * attempt)
+        else:
+            raise SystemExit("Overpass failed")
+    bridges = []
+    for el in j["elements"]:
+        t = el.get("tags", {})
+        kind = BRIDGE_KINDS.get(t.get("bridge:structure", ""), 0)
+        name = t.get("name") or t.get("bridge:name") or ""
+        mat = t.get("material") or t.get("bridge:material") or ""
+        if el["type"] == "way":
+            rings = [el.get("geometry", [])]
+        else:          # (a multipolygon: its outer ways)
+            rings = [m.get("geometry", []) for m in el.get("members", []) if m.get("role") == "outer"]
+        for r in rings:
+            g = [P.xy(p["lat"], p["lon"]) for p in r]
+            if len(g) >= 2:
+                bridges.append([kind, name, flat(dp(g, 0.5)), mat])
+    out["bridges"] = bridges
+    with open(path, "w") as f:
+        f.write(head + "] = ")
+        json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
+        f.write(";\n")
+    known = collections.Counter(b[0] for b in bridges)
+    print(f"  {key}: {len(bridges)} bridges, by kind {dict(known)}", flush=True)
+
+
 def catalog_entry(m):
     """What the menu shows about a city, without loading its map."""
     hs = np.frombuffer(base64.b64decode(m["heights"]), dtype="<u2")
@@ -1083,6 +1145,10 @@ if __name__ == "__main__":
     if args[:1] == ["--rails"]:          # python3 tools/fetch_city.py --rails [city ...]: only the railways again
         for k in (args[1:] or [c for c in CITIES if os.path.exists(os.path.join(ROOT, "data", c + ".js"))]):
             refresh_rails(k)
+        write_catalog()
+    elif args[:1] == ["--bridges"]:      # python3 tools/fetch_city.py --bridges [city ...]: how the bridges are built
+        for k in (args[1:] or [c for c in CITIES if os.path.exists(os.path.join(ROOT, "data", c + ".js"))]):
+            refresh_bridges(k)
         write_catalog()
     elif args[:1] == ["--catalog"]:      # only rewrite data/cities.js
         write_catalog()

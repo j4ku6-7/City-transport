@@ -852,6 +852,58 @@ const City = {
       return t;
     });
   },
+  // ---------- what the bridges really are ----------
+  // From OSM's bridge:structure, on each bridge's outline (or its way): 1 beam (a girder on piers), 2 arch, 3 truss,
+  // 4 cable-stayed, 5 suspension; 0 or none: not known. A deck is the bridge whose outline most of it lies in (or
+  // whose line it runs along). { kind, name, mat, used }
+  bridgeIndex() {
+    if (this._bix) return this._bix;
+    const G = 50, grid = new Map(), list = [];
+    for (const [kind, name, f, mat] of this.map.bridges || []) {
+      const P = [];
+      for (let i = 0; i < f.length; i += 2) P.push({ x: f[i] / 10, z: f[i + 1] / 10 });
+      const n = P.length, closed = n >= 4 && Math.hypot(P[0].x - P[n - 1].x, P[0].z - P[n - 1].z) < 0.5;
+      const b = { kind, name, mat: (mat || '').toLowerCase(), P, closed, used: false };
+      list.push(b);
+      let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+      for (const p of P) { x0 = Math.min(x0, p.x); z0 = Math.min(z0, p.z); x1 = Math.max(x1, p.x); z1 = Math.max(z1, p.z); }
+      b.box = [x0 - 6, z0 - 6, x1 + 6, z1 + 6];
+      for (let gi = Math.floor(b.box[0] / G); gi <= Math.floor(b.box[2] / G); gi++) for (let gj = Math.floor(b.box[1] / G); gj <= Math.floor(b.box[3] / G); gj++) {
+        const k = gi * 100000 + gj; let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(b);
+      }
+    }
+    return (this._bix = { G, grid, list });
+  },
+  // is (x, z) on bridge b: inside its outline, or within 5 m of its line
+  onBridge(b, x, z) {
+    if (x < b.box[0] || x > b.box[2] || z < b.box[1] || z > b.box[3]) return false;
+    const P = b.P;
+    if (b.closed) {
+      let c = false;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i].z > z) !== (P[j].z > z) && x < (P[j].x - P[i].x) * (z - P[i].z) / (P[j].z - P[i].z) + P[i].x) c = !c;
+      return c;
+    }
+    for (let i = 1; i < P.length; i++) {
+      const a = P[i - 1], q = P[i], ex = q.x - a.x, ez = q.z - a.z, t = clamp(((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
+      if (Math.hypot(a.x + ex * t - x, a.z + ez * t - z) < 5) return true;
+    }
+    return false;
+  },
+  bridgeInfo(pts) {
+    const { G, grid } = this.bridgeIndex(), hits = new Map();
+    const step = Math.max(1, Math.floor(pts.length / 24));
+    let n = 0;
+    for (let i = 0; i < pts.length; i += step, n++) {
+      const p = pts[i];
+      for (const b of grid.get(Math.floor(p.x / G) * 100000 + Math.floor(p.z / G)) || []) if (this.onBridge(b, p.x, p.z)) hits.set(b, (hits.get(b) || 0) + 1);
+    }
+    let best = null, bh = 0;
+    for (const [b, h] of hits) if (h > bh || (h === bh && best && b.kind && !best.kind)) { bh = h; best = b; }
+    if (!best || bh < n * 0.3) return null;
+    best.used = true;
+    return best;
+  },
+
   // ---------- railway bridges ----------
   // each its own deck from abutment to abutment, a point every ~2 m, lifted where it has to clear something
   // (a railway climbs gently: 2.5 % at most, unless its ends leave no other way)
@@ -1624,7 +1676,23 @@ const City = {
     // the higher the deck. Piers never stand in a narrow river, nor on a street or a railway below. A high crossing
     // of a river (not a motorway: those are girders on piers) is an arch: open concrete ribs with posts up to the deck
     // for a wide span, a solid sandstone arch with spandrel walls for a shorter one.
-    const ARCH = 0xa6a095, STONE = 0xb7a98f, STONE_RING = 0x9d8f76, CAP = 0xb4afa5;
+    const ARCH = 0xa6a095, STONE = 0xb7a98f, STONE_RING = 0x9d8f76, CAP = 0xb4afa5, STEELWORK = 0x5c6268, CABLE = 0x3d4146;
+    // a straight bar from a to b (points with x, y, z), w thick: a steel member, a cable, a stay
+    const bar = (a, b, w, hex) => {
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, l = Math.hypot(dx, dy, dz) || 1;
+      // two directions square to the bar
+      let ux = -dz, uy = 0, uz = dx; const ul = Math.hypot(ux, uz);
+      if (ul < 1e-6) { ux = 1; uz = 0; } else { ux /= ul; uz /= ul; }
+      const vx = (dy * uz - dz * uy) / l, vy = (dz * ux - dx * uz) / l, vz = (dx * uy - dy * ux) / l, h = w / 2;
+      col.setHex(hex);
+      const C = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([p, q]) => [ux * p * h + vx * q * h, uy * p * h + vy * q * h, uz * p * h + vz * q * h]);
+      for (let f = 0; f < 4; f++) {
+        const c0 = C[f], c1 = C[(f + 1) % 4], base = B.P.length / 3;
+        push(a.x + c0[0], a.y + c0[1], a.z + c0[2]); push(a.x + c1[0], a.y + c1[1], a.z + c1[2]);
+        push(b.x + c0[0], b.y + c0[1], b.z + c0[2]); push(b.x + c1[0], b.y + c1[1], b.z + c1[2]);
+        B.I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      }
+    };
     const cumOf = (pts) => { const c = [0]; for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z)); return c; };
     const along = (pts, cum, s) => {
       let i = 1; while (i < pts.length - 1 && cum[i] < s) i++;
@@ -1665,14 +1733,22 @@ const City = {
     const wet = (x, z) => (typeof Water !== 'undefined' ? Water.at(x, z) : 0);
     // the arch, if the deck is one: where it springs from the banks (s0, s1, at heights y0, y1) and its crown
     const archOf = (pts, cum, top, opt) => {
-      if (opt.cls !== undefined && opt.cls <= 1) return null;
+      // (a motorway's is a girder, unless the bridge is known to be an arch)
+      if (!opt.tagged && opt.cls !== undefined && opt.cls <= 1) return null;
       let i0 = -1, i1 = -1;
       pts.forEach((p, i) => { if (wet(p.x, p.z)) { if (i0 < 0) i0 = i; i1 = i; } });
+      // a known arch over dry ground (a road, a railway, a dry valley): over the deepest part of what it crosses
+      if (i0 < 0 && opt.tagged) {
+        let hmax = 0;
+        const hgt = pts.map((p) => p.y + top - 1.3 - gy(p.x, p.z));
+        for (const h of hgt) hmax = Math.max(hmax, h);
+        hgt.forEach((h, i) => { if (h >= hmax * 0.7) { if (i0 < 0) i0 = i; i1 = i; } });
+      }
       if (i0 < 0) return null;
       let yw = Infinity;
       for (let i = i0; i <= i1; i++) yw = Math.min(yw, gy(pts[i].x, pts[i].z));
       const under = (i) => pts[i].y + top - 1.3, rise = under((i0 + i1) >> 1) - yw;
-      if (rise < 10) return null;
+      if (rise < (opt.tagged ? 5 : 10)) return null;
       // (it springs where the banks have come a third of the way up to the deck)
       const lvl = yw + rise * 0.33;
       let a = i0, b = i1;
@@ -1686,10 +1762,12 @@ const City = {
         return [s, Math.min(gi < lvl ? gi : lvl, along(pts, cum, s).y + top - 1.3 - 5)];
       };
       const [s0, y0] = spring(a, Math.min(a + 1, i0)), [s1, y1] = spring(b, Math.max(b - 1, i1)), span = s1 - s0;
-      if (span < 16 || span > (opt.kind === 'rail' ? 200 : 175)) return null;        // (a railway's can be longer: the Lorraine viaduct's is 150 m, bank to bank more)
+      // (a railway's can be longer: the Lorraine viaduct's is 150 m, bank to bank more)
+      if (span < (opt.tagged ? 10 : 16) || span > (opt.tagged ? 230 : opt.kind === 'rail' ? 200 : 175)) return null;
       const crown = along(pts, cum, (s0 + s1) / 2).y + top - 1.3 - (span < 60 ? 1.0 : 0.2);
-      if (crown - Math.max(y0, y1) < 6) return null;
-      const masonry = span < 60;
+      if (crown - Math.max(y0, y1) < (opt.tagged ? 3 : 6)) return null;
+      // stone, where the bridge is known to be; steel or concrete, never; otherwise a short span is stone
+      const m = opt.mat || '', masonry = /stone|masonry|brick/.test(m) ? true : /steel|iron|concrete|metal/.test(m) ? false : span < 60;
       return { s0, s1, y0, y1, masonry, y: (s) => {
         const t = clamp((s - s0) / span, 0, 1), base = lerp(y0, y1, t), up = 1 - (2 * t - 1) * (2 * t - 1);
         return base + (crown - lerp(y0, y1, 0.5)) * (masonry ? Math.sqrt(up) : up);
@@ -1699,7 +1777,10 @@ const City = {
     // edges, the arch if it has one, and the piers. sides: which edges are free (not against another deck), lat:
     // how far the structure reaches either side. opt: { kind: 'road' | 'tram' | 'rail', cls }
     const bridge = (pts, half, top, sides = [true, true], lat = [-half, half], opt = {}) => {
-      const cum = cumOf(pts), L = cum[cum.length - 1], A = L > 30 ? archOf(pts, cum, top, opt) : null;
+      const real = opt.real !== undefined ? opt.real : this.bridgeInfo(pts), K = real ? real.kind : 0, mat = real ? real.mat : '';
+      const cum = cumOf(pts), L = cum[cum.length - 1];
+      const A = L > 30 && (K === 0 || K === 2) ? archOf(pts, cum, top, { ...opt, tagged: K === 2, mat }) : null;
+      const steelArch = !!(A && !A.masonry && /steel|iron|metal/.test(mat));
       const stone = !!(A && A.masonry), EDGE = stone ? STONE : CONCRETE;
       flatStrip(pts, lat[0], lat[1], top - 1.3, EDGE, true);
       // the edges: a fascia beam, a kerb on it and the railing (a stone bridge: its parapet)
@@ -1740,11 +1821,11 @@ const City = {
           }
         } else {
           // two ribs under the deck's edges, and posts from them up to the deck
-          const dr = clamp(span / 45, 1.3, 2.6), ribs = [lat[0] + 1.0, lat[1] - 1.0];
+          const dr = clamp(span / 45, 1.3, 2.6), ribs = [lat[0] + 1.0, lat[1] - 1.0], RIB = steelArch ? STEELWORK : ARCH;
           for (const o of ribs) {
-            flatStrip(ap, o - 0.65, o + 0.65, 0, ARCH);
-            flatStrip(ap, o - 0.65, o + 0.65, -dr, ARCH, true);
-            wall(ap, o - 0.65, -dr, 0, ARCH); wall(ap, o + 0.65, -dr, 0, ARCH);
+            flatStrip(ap, o - 0.65, o + 0.65, 0, RIB);
+            flatStrip(ap, o - 0.65, o + 0.65, -dr, RIB, true);
+            wall(ap, o - 0.65, -dr, 0, RIB); wall(ap, o + 0.65, -dr, 0, RIB);
           }
           const np = Math.max(2, Math.round(span / 6.5));
           for (let k = 1; k < np; k++) {
@@ -1773,6 +1854,68 @@ const City = {
           if (h > 2) tapers.push([q.x + q.rx * mid, g - 1.5, q.z + q.rz * mid, h + 1.5, Math.atan2(-q.rz, q.rx), wide + 0.6, clamp(h * 0.12, 2.5, 6), EDGE]);
         }
       }
+      // ---- what holds up a deck that isn't an arch or a girder ----
+      const deckAt = (sk, o, dy = 0) => { const q = along(pts, cum, sk); return { x: q.x + q.rx * o, y: q.y + top + dy, z: q.z + q.rz * o }; };
+      let free = null;                       // [s0, s1]: the stretch the structure carries, with no piers under it
+      if (K === 3 && L > 20) {
+        // a truss either side of the deck: top and bottom chords, posts, and diagonals between them
+        const H = clamp(L / 10, 3.5, 9), n = Math.max(2, Math.round(L / 6)), st = L / n;
+        for (const k of [0, 1]) {
+          if (!sides[k]) continue;
+          const o = lat[k] + (k ? 0.3 : -0.3);
+          for (let i = 0; i <= n; i++) {
+            const s0 = i * st, lo = deckAt(s0, o, -0.2), hi = deckAt(s0, o, H);
+            bar(lo, hi, 0.35, STEELWORK);
+            if (i < n) {
+              const s1 = (i + 1) * st;
+              bar(hi, deckAt(s1, o, H), 0.45, STEELWORK); bar(lo, deckAt(s1, o, -0.2), 0.45, STEELWORK);
+              bar(i % 2 ? hi : lo, i % 2 ? deckAt(s1, o, -0.2) : deckAt(s1, o, H), 0.3, STEELWORK);
+            }
+          }
+        }
+        // (bracing across the top, where it is wide enough to drive under)
+        for (let i = 0; i <= n; i += 2) bar(deckAt(i * st, lat[0] - 0.3, H), deckAt(i * st, lat[1] + 0.3, H), 0.25, STEELWORK);
+        if (L < 120) free = [0, L];
+      } else if (K === 4 && L > 30) {
+        // cable-stayed: one pylon (on the bank, where the ground under the deck is highest in the middle half),
+        // the stays fanning out from its top to the deck's edges on both sides
+        let sp = L / 2, best = -Infinity;
+        for (let sk = L * 0.25; sk <= L * 0.75; sk += 2) { const q = along(pts, cum, sk), g = gy(q.x + q.rx * mid, q.z + q.rz * mid); if (g > best) { best = g; sp = sk; } }
+        const H = clamp(L * 0.28, 14, 70), q = along(pts, cum, sp), g = gy(q.x + q.rx * mid, q.z + q.rz * mid), ang = Math.atan2(-q.rz, q.rx);
+        const legs = wide > 9 ? [lat[0] - 0.6, lat[1] + 0.6] : [mid];
+        for (const o of legs) tapers.push([q.x + q.rx * o, g - 1, q.z + q.rz * o, q.y + top + H - g + 1, ang, 1.6, 2.2, CONCRETE]);
+        const ns = Math.max(4, Math.round(Math.max(sp, L - sp) / 9));
+        for (const o of legs) for (let i = 1; i <= ns; i++) for (const sd of [-1, 1]) {
+          const sk = sp + sd * (sd < 0 ? sp : L - sp) * i / (ns + 0.5);
+          const topP = deckAt(sp, o, H - 1.5 - i * 0.6);
+          for (const e of legs.length > 1 ? [o] : [lat[0], lat[1]]) bar(topP, deckAt(sk, e, 0.2), 0.12, CABLE);
+        }
+        free = [Math.max(0, sp - L), L];
+      } else if (K === 5 && L > 30) {
+        // suspension: two towers, the main cables sagging between them and back down to the ends, hangers from
+        // them to the deck every few metres
+        const t0 = L * 0.1, t1 = L * 0.9, H = clamp((t1 - t0) * 0.11, 5, 45);
+        for (const sk of [t0, t1]) {
+          const q = along(pts, cum, sk), ang = Math.atan2(-q.rz, q.rx);
+          for (const o of [lat[0] - 0.4, lat[1] + 0.4]) {
+            const g = gy(q.x + q.rx * o, q.z + q.rz * o);
+            tapers.push([q.x + q.rx * o, Math.min(g, q.y) - 1, q.z + q.rz * o, q.y + top + H - Math.min(g, q.y) + 1, ang, 0.9, 1.2, CONCRETE]);
+          }
+          boxes.push([q.x + q.rx * mid, q.y + top + H - 0.9, q.z + q.rz * mid, 0.8, ang, wide + 1.6, 0.9, CONCRETE]);
+        }
+        for (const o of [lat[0] - 0.4, lat[1] + 0.4]) {
+          const cab = (sk) => {
+            if (sk <= t0) return deckAt(sk, o, lerp(0.3, H, sk / t0));
+            if (sk >= t1) return deckAt(sk, o, lerp(H, 0.3, (sk - t1) / (L - t1)));
+            const u = (sk - t0) / (t1 - t0);
+            return deckAt(sk, o, 1.2 + (H - 1.2) * (2 * u - 1) * (2 * u - 1));
+          };
+          let prev = cab(0);
+          for (let sk = 3; sk <= L + 0.01; sk += 3) { const c = cab(Math.min(sk, L)); bar(prev, c, 0.16, CABLE); prev = c; }
+          for (let sk = t0 + 3; sk < t1; sk += 3) bar(cab(sk), deckAt(sk, o, 0.3), 0.05, CABLE);
+        }
+        free = [t0, t1];
+      }
       // the piers: spans the longer the higher the deck; between the ends (and the arch's springs), evenly spaced,
       // each moved a little if it would stand in the water or on something
       let maxH = 0;
@@ -1780,7 +1923,7 @@ const City = {
       if (maxH < 2.5) return;
       let wetLen = 0;
       for (let i = 1; i < pts.length; i++) if (wet(pts[i].x, pts[i].z)) wetLen += cum[i] - cum[i - 1];
-      const step = clamp(16 + maxH * 0.8, 20, 50), runs = A ? [[0, A.s0], [A.s1, L]] : [[0, L]];
+      const step = clamp(16 + maxH * 0.8, 20, 50), gap = A ? [A.s0, A.s1] : free, runs = gap ? [[0, gap[0]], [gap[1], L]] : [[0, L]];
       for (const [r0, r1] of runs) {
         const n = Math.round((r1 - r0) / step);
         for (let k = 1; k < n; k++) {
@@ -1917,6 +2060,27 @@ const City = {
       bridge(pts, 2.4, 0.3, [!nl, !nr], span, { kind: 'rail' });
       flatStrip(pts, span[0], span[1], 0.3, BALLAST);
       for (const o of [-0.75, 0.68]) flatStrip(pts, o, o + 0.07, 0.45, STEEL);
+    }
+    // footbridges hung from cables that no street of ours runs over (a path over the river): built from their
+    // outlines, straight from bank to bank along the outline's length
+    for (const b of this.bridgeIndex().list) {
+      if (b.used || b.kind !== 5 || b.P.length < 2) continue;
+      let cx = 0, cz = 0;
+      for (const p of b.P) { cx += p.x; cz += p.z; }
+      cx /= b.P.length; cz /= b.P.length;
+      let sxx = 0, sxz = 0, szz = 0;
+      for (const p of b.P) { const dx = p.x - cx, dz = p.z - cz; sxx += dx * dx; sxz += dx * dz; szz += dz * dz; }
+      const th = 0.5 * Math.atan2(2 * sxz, sxx - szz), ux = Math.cos(th), uz = Math.sin(th);
+      let t0 = Infinity, t1 = -Infinity;
+      for (const p of b.P) { const t = (p.x - cx) * ux + (p.z - cz) * uz; t0 = Math.min(t0, t); t1 = Math.max(t1, t); }
+      if (t1 - t0 < 30 || !Terrain.inside(cx, cz)) continue;
+      // (each end as high as the bank there)
+      const endY = (t, out) => { let y = -Infinity; for (let d = 0; d <= 6; d += 2) y = Math.max(y, gy(cx + ux * (t + out * d), cz + uz * (t + out * d))); return y; };
+      const ya = endY(t0, -1), yb = endY(t1, 1), n = Math.ceil((t1 - t0) / 2), dpts = [];
+      for (let k = 0; k <= n; k++) { const t = lerp(t0, t1, k / n); dpts.push({ x: cx + ux * t, z: cz + uz * t, y: lerp(ya, yb, k / n) }); }
+      useTile(cx, cz); B = RANKS[0];
+      bridge(dpts, 1.6, 0.25, [true, true], undefined, { kind: 'foot', real: b });
+      flatStrip(dpts, -1.6, 1.6, 0.25, PAVING);
     }
     // railways on the ground: the ballast bed, the sleepers in it (as one darker band: a sleeper every 60 cm would be
     // too many pieces) and the two rails on top, standard gauge, laid on the ground point by point
