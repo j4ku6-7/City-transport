@@ -56,7 +56,92 @@ const Terrain = {
     // measured detail where the map has it (laser terrain); otherwise smooth out the grid's sharpest folds
     this.measured = !!map.fine;
     if (map.fine) this.loadFine(map.fine); else this.refineCreases();
+    this.fillPits(map);
     this.fixBorders();
+  },
+
+  // ---------- pits ----------
+  // The laser sees the bare ground, holes and all: a building site's excavation, a shaft, a cellar left open, a
+  // few metres across and many deep. Each such pit is filled to its rim, unless a street or a track goes down into
+  // it (a cutting; a siding into a building site doesn't count) or a tunnel starts there. A pit is a point at least 3 m below all the ground 30 m round it; what
+  // gets filled is what would hold water there, if that is no more than 2500 m².
+  fillPits(map) {
+    const c = this.cell, nx = this.nx, nz = this.nz, H = this.H, R = 3, ring = 16;
+    this.pits = [];
+    const seeds = [];
+    for (let j = R; j < nz - R; j++) for (let i = R; i < nx - R; i++) {
+      const k = j * nx + i, h = H[k];
+      if (h > H[k - 1] || h > H[k + 1] || h > H[k - nx] || h > H[k + nx]) continue;      // (not a low point)
+      if (H[k - R] - h < 3 || H[k + R] - h < 3 || H[k - R * nx] - h < 3 || H[k + R * nx] - h < 3) continue;
+      let low = Infinity;
+      for (let a = 0; a < ring && low - h > 3; a++) {
+        const an = (a / ring) * Math.PI * 2;
+        low = Math.min(low, this.coarse((i + R * Math.cos(an)) * c, (j + R * Math.sin(an)) * c));
+      }
+      if (low - h > 3 && !seeds.some((s) => Math.hypot(s.x - i * c, s.z - j * c) < 40)) seeds.push({ x: i * c, z: j * c });
+    }
+    if (!seeds.length) return;
+    // what can't be filled: the streets and tracks, and the tunnels' mouths
+    const polys = [], N = map.nodes || [];
+    for (const [a, b, , flags, , , inner] of map.edges || []) polys.push([[N[2 * a], N[2 * a + 1], ...(inner || []), N[2 * b], N[2 * b + 1]], !!(flags & 4)]);
+    for (const [fl, f] of map.rails || []) if (!(fl & 1) || fl & 2) polys.push([f, !!(fl & 2)]);      // (a siding can end in a building site)
+    for (const [fl, f] of map.trams || []) polys.push([f, !!(fl & 2)]);
+    const STEP = 2.5, HALF = 45, n = 2 * HALF / STEP + 1;
+    for (const sd of seeds) {
+      const x0 = sd.x - HALF, z0 = sd.z - HALF, h = new Float32Array(n * n), fill = new Float32Array(n * n).fill(Infinity);
+      for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) h[b * n + a] = this.height(clamp(x0 + a * STEP, 0, this.W), clamp(z0 + b * STEP, 0, this.D));
+      // (filled from the edge of the window inwards, always over the lowest point reached so far)
+      const Q = [], push = (v, k) => { Q.push([v, k]); let i = Q.length - 1; while (i) { const p = (i - 1) >> 1; if (Q[p][0] <= Q[i][0]) break; [Q[p], Q[i]] = [Q[i], Q[p]]; i = p; } };
+      const pop = () => { const top = Q[0], last = Q.pop(); if (Q.length) { Q[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < Q.length && Q[l][0] < Q[m][0]) m = l; if (r < Q.length && Q[r][0] < Q[m][0]) m = r; if (m === i) break; [Q[m], Q[i]] = [Q[i], Q[m]]; i = m; } } return top; };
+      for (let b = 0; b < n; b++) for (let a = 0; a < n; a++) if (!a || !b || a === n - 1 || b === n - 1) { fill[b * n + a] = h[b * n + a]; push(h[b * n + a], b * n + a); }
+      while (Q.length) {
+        const [v, k] = pop(), a = k % n, b = (k - a) / n;
+        for (const [da, db] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const aa = a + da, bb = b + db;
+          if (aa < 0 || bb < 0 || aa >= n || bb >= n) continue;
+          const kk = bb * n + aa;
+          if (fill[kk] !== Infinity) continue;
+          fill[kk] = Math.max(h[kk], v); push(fill[kk], kk);
+        }
+      }
+      let area = 0, depth = 0, bx0 = Infinity, bz0 = Infinity, bx1 = -Infinity, bz1 = -Infinity;
+      for (let k = 0; k < n * n; k++) {
+        const d = fill[k] - h[k];
+        if (d < 0.3) continue;
+        const x = x0 + (k % n) * STEP, z = z0 + Math.floor(k / n) * STEP;
+        area += STEP * STEP; depth = Math.max(depth, d);
+        bx0 = Math.min(bx0, x); bz0 = Math.min(bz0, z); bx1 = Math.max(bx1, x); bz1 = Math.max(bz1, z);
+      }
+      if (depth < 3 || area > 2500) continue;
+      const wetAt = (x, z) => { const a = Math.round((x - x0) / STEP), b = Math.round((z - z0) / STEP); return a >= 0 && b >= 0 && a < n && b < n && fill[b * n + a] - h[b * n + a] >= 1; };
+      let busy = false;
+      const mx = (bx0 + bx1) / 2, mz = (bz0 + bz1) / 2, reach = 30 + (bx1 - bx0 + bz1 - bz0) / 4;
+      for (const [f, tunnel] of polys) {
+        const L = f.length;
+        if (tunnel && (Math.hypot(f[0] / 10 - mx, f[1] / 10 - mz) < reach || Math.hypot(f[L - 2] / 10 - mx, f[L - 1] / 10 - mz) < reach)) { busy = true; break; }
+        for (let i = 0; i + 3 < L && !busy; i += 2) {
+          const ax = f[i] / 10, az = f[i + 1] / 10, bx = f[i + 2] / 10, bz = f[i + 3] / 10;
+          if (Math.max(ax, bx) < bx0 - 3 || Math.min(ax, bx) > bx1 + 3 || Math.max(az, bz) < bz0 - 3 || Math.min(az, bz) > bz1 + 3) continue;
+          const m = Math.ceil(Math.hypot(bx - ax, bz - az) / 2);
+          for (let q = 0; q <= m; q++) if (wetAt(lerp(ax, bx, q / m), lerp(az, bz, q / m))) { busy = true; break; }
+        }
+        if (busy) break;
+      }
+      if (busy) continue;
+      // filled: the grid's points, and the refined ground's, up to the level the water would stand at
+      const at = (x, z) => { const a = clamp(Math.round((x - x0) / STEP), 0, n - 1), b = clamp(Math.round((z - z0) / STEP), 0, n - 1); return fill[b * n + a]; };
+      for (let j = Math.max(0, Math.floor((bz0 - c) / c)); j <= Math.min(nz - 1, Math.ceil((bz1 + c) / c)); j++) {
+        for (let i = Math.max(0, Math.floor((bx0 - c) / c)); i <= Math.min(nx - 1, Math.ceil((bx1 + c) / c)); i++) H[j * nx + i] = Math.max(H[j * nx + i], at(i * c, j * c));
+      }
+      const F = this.F, fc = c / F;
+      for (let fj = Math.max(0, Math.floor(bz0 / fc) - 1); fj <= Math.min(this.fnz - 1, Math.ceil(bz1 / fc) + 1); fj++) {
+        for (let fi = Math.max(0, Math.floor(bx0 / fc) - 1); fi <= Math.min(this.fnx - 1, Math.ceil(bx1 / fc) + 1); fi++) {
+          const v = this.fine.getXY(fi, fj);
+          if (v !== undefined) this.fine.setXY(fi, fj, Math.max(v, at(fi * fc, fj * fc)));
+        }
+      }
+      this.pits.push({ x: (bx0 + bx1) / 2, z: (bz0 + bz1) / 2, area, depth });
+    }
   },
   // the baked 2.5 m detail: which cells, and each new point's offset (cm) from the plain surface, in cell order
   loadFine(f) {

@@ -880,8 +880,12 @@ const City = {
       const raw = [];
       for (let i = 0; i < f.length; i += 2) raw.push({ x: f[i] / 10, z: f[i + 1] / 10 });
       const a = end(raw[0], raw[1]), b = end(raw[raw.length - 1], raw[raw.length - 2]);
-      list.push({ raw, a, b, siding: !!(fl & 1), pts: deck(raw, a, b) });
+      let L = 0;
+      for (let i = 1; i < raw.length; i++) L += Math.hypot(raw[i].x - raw[i - 1].x, raw[i].z - raw[i - 1].z);
+      list.push({ raw, a, b, L, siding: !!(fl & 1) });
     }
+    this.railJoints(list);
+    for (const t of list) t.pts = deck(t.raw, t.a, t.b);
     // an end that meets another bridge (a switch out on the deck, or the next piece of the same bridge) is as high
     // as that bridge's deck there, not the ground beyond it
     const deckAt = (t, p) => {
@@ -901,8 +905,80 @@ const City = {
       if (ya != null || yb != null) t.next = [ya ?? t.a, yb ?? t.b];
     }
     for (const t of list) if (t.next) t.pts = deck(t.raw, t.next[0], t.next[1]);
+    // each track's pieces end to end as one bridge (where a joint has just the two pieces, one going on from the
+    // other): an arch over a valley is then worked out over the whole crossing, not cut at the joints
+    const used = new Set(), chains = [];
+    const other = (n, t) => (n.ends.length === 2 ? n.ends.find(([u]) => u !== t) : null);
+    for (const t0 of list) {
+      if (used.has(t0)) continue;
+      used.add(t0);
+      let pts = t0.pts.slice(), siding = t0.siding;
+      // (on from either end: the next piece turned to run the same way)
+      for (const back of [true, false]) {
+        let t = t0, n = back ? t0.na : t0.nb;
+        for (;;) {
+          const o = other(n, t);
+          if (!o || used.has(o[0])) break;
+          const [u, w] = o;
+          used.add(u); siding = siding && u.siding;
+          let q = u.pts.slice();
+          if (back ? w === 'a' : w === 'b') q.reverse();         // (it must end where this begins, or begin where this ends)
+          pts = back ? q.concat(pts.slice(1)) : pts.concat(q.slice(1));
+          t = u; n = w === 'a' ? u.nb : u.na;
+        }
+      }
+      chains.push({ pts, siding });
+    }
     // (only the part on the map: beyond its edge there is no ground to stand on)
-    this.railBridges = list.map(({ pts, siding }) => ({ pts: pts.filter((p) => Terrain.inside(p.x, p.z)), siding })).filter((t) => t.pts.length >= 2);
+    this.railBridges = chains.map(({ pts, siding }) => ({ pts: pts.filter((p) => Terrain.inside(p.x, p.z)), siding })).filter((t) => t.pts.length >= 2);
+  },
+  // A long viaduct is several pieces in the data, end to end (split at each switch, or where the tracks change).
+  // Only where it meets track on the ground does an end stand on the ground; where one piece meets the next, out
+  // over the valley, the deck goes on at the height it has there: along the line between the real ends, as if the
+  // pieces were one. (t.a, t.b: each piece's end heights, from the ground; changed here for the joints)
+  railJoints(list) {
+    const nodes = [];
+    // the pieces' ends, as nodes: ends within 2 m of each other are one
+    const nodeAt = (p) => {
+      for (const n of nodes) if (Math.hypot(n.x - p.x, n.z - p.z) < 2) return n;
+      const n = { x: p.x, z: p.z, ends: [], fixed: false, y: -Infinity };
+      nodes.push(n); return n;
+    };
+    for (const t of list) { t.na = nodeAt(t.raw[0]); t.nb = nodeAt(t.raw[t.raw.length - 1]); t.na.ends.push([t, 'a']); t.nb.ends.push([t, 'b']); }
+    // a node is a real end where track on the ground goes on from it, or nothing does (and it isn't out on another
+    // piece's deck, at a switch: see deckAt); its height is the ground's there
+    const ground = [];
+    for (const [fl, f] of this.map.rails || []) if (!(fl & 4) || fl & 2) ground.push(f);
+    const touchesGround = (n) => ground.some((f) => { for (let i = 0; i < f.length; i += 2) if (Math.abs(f[i] / 10 - n.x) < 2 && Math.abs(f[i + 1] / 10 - n.z) < 2) return true; return false; });
+    const onDeck = (n) => list.some((u) => !u.raw.slice(1, -1).every((p) => Math.hypot(p.x - n.x, p.z - n.z) > 1.5) && n.ends.every(([t]) => t !== u));
+    for (const n of nodes) {
+      if (n.ends.length === 1 ? !onDeck(n) : touchesGround(n)) {
+        n.fixed = true;
+        for (const [t, w] of n.ends) n.y = Math.max(n.y, t[w]);
+      }
+    }
+    // the joints: each as high as the weighted mean of its neighbours along the pieces (straight lines between the
+    // real ends, as distance goes), found by relaxing; a group of pieces with no real end keeps its ground heights
+    for (const n of nodes) if (!n.fixed) n.y = Math.max(...n.ends.map(([t, w]) => t[w]));
+    for (let it = 0; it < 400; it++) {
+      let moved = 0;
+      for (const n of nodes) {
+        if (n.fixed) continue;
+        let sw = 0, sy = 0;
+        for (const [t, w] of n.ends) { const o = w === 'a' ? t.nb : t.na, k = 1 / Math.max(1, t.L); sw += k; sy += k * o.y; }
+        const y = sy / sw; moved = Math.max(moved, Math.abs(y - n.y)); n.y = y;
+      }
+      if (moved < 0.01) break;
+    }
+    // (only where the group has a real end somewhere to hang from)
+    const seen = new Set();
+    for (const n0 of nodes) {
+      if (seen.has(n0)) continue;
+      const grp = [n0], q = [n0]; seen.add(n0);
+      while (q.length) { const n = q.pop(); for (const [t] of n.ends) for (const o of [t.na, t.nb]) if (!seen.has(o)) { seen.add(o); grp.push(o); q.push(o); } }
+      if (!grp.some((n) => n.fixed)) continue;
+      for (const n of grp) if (!n.fixed) for (const [t, w] of n.ends) t[w] = n.y;
+    }
   },
   // a tram bridge's track, a point every ~2 m: on a street bridge it lies on that deck, on its own bridge it gets
   // its own profile
@@ -1610,7 +1686,7 @@ const City = {
         return [s, Math.min(gi < lvl ? gi : lvl, along(pts, cum, s).y + top - 1.3 - 5)];
       };
       const [s0, y0] = spring(a, Math.min(a + 1, i0)), [s1, y1] = spring(b, Math.max(b - 1, i1)), span = s1 - s0;
-      if (span < 16 || span > 175) return null;
+      if (span < 16 || span > (opt.kind === 'rail' ? 200 : 175)) return null;        // (a railway's can be longer: the Lorraine viaduct's is 150 m, bank to bank more)
       const crown = along(pts, cum, (s0 + s1) / 2).y + top - 1.3 - (span < 60 ? 1.0 : 0.2);
       if (crown - Math.max(y0, y1) < 6) return null;
       const masonry = span < 60;
@@ -1649,6 +1725,19 @@ const City = {
             face(ap, o, ap.map((p) => p.y), deckUnder, STONE);
             face(ap, o + out * 0.12, ap.map((p) => p.y), ap.map((p, j) => Math.min(p.y + 1.3, deckUnder[j])), STONE_RING);
           }
+        } else if (opt.kind === 'rail') {
+          // a railway's: one solid arch the width of the deck (the tracks side by side make one wide arch, as the
+          // Lorraine viaduct's over the Aare), and cross walls standing on it up to the deck
+          const dr = clamp(span / 40, 1.6, 3.4);
+          flatStrip(ap, lat[0], lat[1], 0, ARCH);
+          flatStrip(ap, lat[0], lat[1], -dr, ARCH, true);
+          for (const k of [0, 1]) if (sides[k]) wall(ap, lat[k], -dr, 0, ARCH);
+          const np = Math.max(2, Math.round(span / 7));
+          for (let k = 1; k < np; k++) {
+            const sk = A.s0 + span * k / np, q = along(pts, cum, sk), y = A.y(sk), gap = q.y + top - 1.3 - y;
+            if (gap < 0.5) continue;
+            boxes.push([q.x + q.rx * mid, y - 0.3, q.z + q.rz * mid, gap + 0.3, Math.atan2(-q.rz, q.rx), wide, 1.1, ARCH]);
+          }
         } else {
           // two ribs under the deck's edges, and posts from them up to the deck
           const dr = clamp(span / 45, 1.3, 2.6), ribs = [lat[0] + 1.0, lat[1] - 1.0];
@@ -1665,6 +1754,18 @@ const City = {
             for (const o of ribs) boxes.push([q.x + q.rx * o, y - 0.3, q.z + q.rz * o, gap + 0.3, ang, 0.8, 0.8, ARCH]);
             boxes.push([q.x + q.rx * mid, y + gap - 0.7, q.z + q.rz * mid, 0.7, ang, wide - 2, 0.6, ARCH]);     // (a crossbeam)
           }
+        }
+        // where it springs, the arch stands on a heavy concrete footing sunk into the bank: its face square to the
+        // arch, its back into the slope, down below the lowest ground under it
+        for (const [sk, out] of [[A.s0, -1], [A.s1, 1]]) {
+          const q = along(pts, cum, sk), y0 = A.y(sk), len = clamp(span / 12, 4, 9), c = along(pts, cum, sk + out * len * 0.35);
+          let lo = Infinity;
+          for (const f of [-0.5, 0, 0.5]) for (const o of [lat[0], mid, lat[1]]) {
+            const p = along(pts, cum, sk + out * len * f);
+            lo = Math.min(lo, gy(p.x + p.rx * o, p.z + p.rz * o));
+          }
+          const bot = Math.min(lo, y0) - 2, h = y0 + 1.6 - bot;
+          if (h > 0.5) boxes.push([c.x + c.rx * mid, bot, c.z + c.rz * mid, h, Math.atan2(-q.rz, q.rx), wide + 1.4, len, stone ? STONE : EDGE]);
         }
         // heavy piers where the arch springs
         for (const sk of [A.s0, A.s1]) {
