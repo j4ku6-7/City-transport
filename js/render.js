@@ -10,6 +10,17 @@ const Render = {
     this.lineGroup = new THREE.Group(); scene.add(this.lineGroup);
     this.ohGroup = new THREE.Group(); scene.add(this.ohGroup); this.ohKey = null; this.ohEdit = null;
     this.version = -1; this.lineWidth = 4; this.linesV = -1; this.showLines = true;
+    this.materials();
+    this.vehMeshes = new Map();
+    // people waiting at stops
+    const pg = new THREE.CylinderGeometry(0.25, 0.3, 1.7, 6); pg.translate(0, 0.85, 0);
+    this.people = new THREE.InstancedMesh(pg, new THREE.MeshLambertMaterial({ color: 0xffffff }), 6000);
+    this.people.count = 0; this.people.frustumCulled = false;
+    scene.add(this.people);
+    this.peopleTimer = 0;
+  },
+  // the materials (also for the garage, which shows the vehicles before any city is open)
+  materials() {
     this.mats = {
       rail: new THREE.MeshLambertMaterial({ color: 0x9a9ea4, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -8 }),
       bed: new THREE.MeshLambertMaterial({ color: 0x6f6e6c, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -6 }),
@@ -25,13 +36,6 @@ const Render = {
       under: new THREE.MeshLambertMaterial({ color: 0x3a3a3a }),
     };
     this.colorMats = new Map();
-    this.vehMeshes = new Map();
-    // people waiting at stops
-    const pg = new THREE.CylinderGeometry(0.25, 0.3, 1.7, 6); pg.translate(0, 0.85, 0);
-    this.people = new THREE.InstancedMesh(pg, new THREE.MeshLambertMaterial({ color: 0xffffff }), 6000);
-    this.people.count = 0; this.people.frustumCulled = false;
-    scene.add(this.people);
-    this.peopleTimer = 0;
   },
 
   colorMat(c) {

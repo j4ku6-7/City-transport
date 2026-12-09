@@ -527,7 +527,23 @@ const Trains = {
   // ---------- 3D ----------
   build(scene) {
     if (!this.services.length) return;
-    const geo = (kind) => {
+    const geo = (kind) => this.carGeo(kind), mat = this.carMat();
+    const max = 60 * 8;
+    this.mesh = {};
+    for (const kind of ['cab', 'coach', 'loco']) {
+      const g = geo(kind);
+      const im = new THREE.InstancedMesh(g, mat, max);
+      im.body = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3); im.band = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
+      g.setAttribute('body', im.body); g.setAttribute('band', im.band);
+      im.count = 0; im.frustumCulled = false; im.name = 'trains-' + kind;
+      scene.add(im); this.mesh[kind] = im;
+    }
+    this._m = new THREE.Matrix4(); this._c = new THREE.Color();
+  },
+  // a car's shape (a cab car, a coach or a locomotive), its parts shaded: 1 the train's colour, 2 its band colour,
+  // else that grey
+  carGeo(kind) {
+    {
       const P = [], N = [], C = [], I = [];
       const L = this.LEN[kind], h = L / 2;
       const box = (x0, x1, y0, y1, z0, z1, c) => {
@@ -571,9 +587,13 @@ const Trains = {
       g.setAttribute('shade', new THREE.Float32BufferAttribute(C.filter((_, i) => i % 3 === 0), 1));
       g.setIndex(I);
       return g;
-    };
-    // the colours: the body takes the train's colour, the stripe its band colour, the rest a grey of its own
-    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    }
+  },
+  // the colours: the body takes the train's colour (attribute body), the stripe its band colour (band), the rest a
+  // grey of its own
+  carMat() {
+    if (this._mat) return this._mat;
+    const mat = this._mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     mat.onBeforeCompile = (sh) => {
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nattribute float shade;\nattribute vec3 band;\nattribute vec3 body;\nvarying vec3 vTint;')
@@ -582,17 +602,7 @@ const Trains = {
         .replace('#include <common>', '#include <common>\nvarying vec3 vTint;')
         .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse * vTint, opacity );');
     };
-    const max = 60 * 8;
-    this.mesh = {};
-    for (const kind of ['cab', 'coach', 'loco']) {
-      const g = geo(kind);
-      const im = new THREE.InstancedMesh(g, mat, max);
-      im.body = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3); im.band = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
-      g.setAttribute('body', im.body); g.setAttribute('band', im.band);
-      im.count = 0; im.frustumCulled = false; im.name = 'trains-' + kind;
-      scene.add(im); this.mesh[kind] = im;
-    }
-    this._m = new THREE.Matrix4(); this._c = new THREE.Color();
+    return mat;
   },
 
   // where along a line the point s is (and its height)

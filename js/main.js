@@ -485,6 +485,9 @@ const App = {
     addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || $('#hud').hidden) return;
       const k = e.key.toLowerCase();
+      // (the garage takes no game keys: Esc closes it, G too)
+      if (Garage.open) { if (k === 'g') Garage.toggle(false); return; }
+      if (k === 'g') { Garage.toggle(true); return; }
       if (k === 'shift') { this.shift = true; this.moved = true; return; }
       if (k === 'm') { NetMap.toggle(); return; }
       if (NetMap.open) {
@@ -1533,7 +1536,8 @@ const App = {
     if (this.moved || this.tool !== 'select' || this.draft) { this.moved = false; this.updateHover(); }
     Traffic.update(Game.time - t0, this.camera, this.controls.target, this.camDist());
     // (the city isn't drawn while the network map covers it)
-    if (NetMap.open) NetMap.frame(); else this.renderer.render(this.scene, this.camera);
+    // (nor while the garage does: it draws itself)
+    if (Garage.open) { /* (the garage's own loop draws it) */ } else if (NetMap.open) NetMap.frame(); else this.renderer.render(this.scene, this.camera);
     if ((this.hudTimer -= dt) <= 0) {
       this.hudTimer = 0.25; this.updateHud();
       for (const [k, it] of this.stationLabels) it.set(Trains.label(k, Game.time));
@@ -1640,6 +1644,7 @@ const App = {
 
 addEventListener('DOMContentLoaded', () => {
   App.init();
+  Garage.init();
   const again = new URLSearchParams(location.search).get('new');
   if (again && window.CITIES[again]) { history.replaceState(null, '', location.pathname); App.start(again, null); }
 });

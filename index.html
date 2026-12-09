@@ -43,6 +43,10 @@
       <div id="cloud-result" class="panel" hidden></div>
     </div>
     <div class="import">
+      <button class="import-btn garage-open">🚌 Garage</button>
+      <span class="dim">Every bus, trolleybus, tram and train in 3D.</span>
+    </div>
+    <div class="import">
       <button id="import-btn" class="import-btn">📂 Import save file</button>
       <input type="file" id="import-file" accept=".json,application/json" hidden>
       <span class="dim">Playing on another computer? Load a file you saved with 💾 in the game.</span>
@@ -74,6 +78,7 @@
     <button id="plans-btn" title="Your plans: price them and build them">📐 Plans<span id="plans-n"></span></button>
     <button id="lines-btn" title="All your lines">📋 Lines</button>
     <button id="map-btn" title="The network map: your lines as on a printed transit map, with the vehicles where they are now (M)">🗺 Map</button>
+    <button class="garage-open" title="The garage: every bus, trolleybus, tram and train in 3D (G)">🚌 Garage</button>
     <button id="fare-btn" title="Ticket price">🎫 <span id="fare-v"></span></button>
     <span id="save-state" class="save-state"></span>
     <button id="export-save" title="Download your progress as a file, to continue on another computer">💾 Save file</button>
@@ -240,6 +245,13 @@
   </div>
 </div>
 
+<div id="garage" hidden>
+  <canvas id="garage-canvas"></canvas>
+  <div id="garage-head"><b>🚌 Garage</b><span class="dim">Drag to turn it round, scroll or pinch to come closer.</span></div>
+  <button id="garage-close" aria-label="Close" title="Close (Esc)">✕</button>
+  <div id="garage-list" class="gbox"></div>
+  <div id="garage-info" class="gbox"></div>
+</div>
 <script src="vendor/three.min.js"></script>
 <script src="vendor/OrbitControls.js"></script>
 <!-- the list of cities; each city's map (megabytes) loads only when it's played -->
@@ -262,5 +274,6 @@
 <script src="js/netmap.js"></script>
 <script src="js/poles.js"></script>
 <script src="js/plans.js"></script>
+<script src="js/garage.js"></script>
 </body>
 </html>

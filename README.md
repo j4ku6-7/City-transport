@@ -77,7 +77,9 @@ Service runs from 5:00 to midnight; at the end of each day a summary shows rider
 
 **You lose** if you're in debt for 3 days in a row, owe more than €150 000, or reputation falls below 15%.
 
-**Keys:** 1–7 tools · L plan only · WASD / arrows / Q E move the camera · Space pause · T real time · R routes · P demand map · Enter finish the line or lay the track · Backspace undo the last stop or point · Esc cancel.
+**Keys:** 1–7 tools · L plan only · G garage · WASD / arrows / Q E move the camera · Space pause · T real time · R routes · P demand map · Enter finish the line or lay the track · Backspace undo the last stop or point · Esc cancel.
+
+**🚌 Garage** (in the game's bar and on the menu) shows every vehicle in 3D on a turntable, the SOR buses, the Škoda trolleybuses, the trams and the railway's trains, with what each carries, costs and runs at; drag to turn it round, and try it in any line colour.
 
 ## Saving and playing on another computer
 Progress saves automatically in the browser every 20 seconds and when you close the tab. **💾 Save file** downloads it, and **📂 Import save file** in the menu loads it on another computer.
