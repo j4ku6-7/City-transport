@@ -215,16 +215,18 @@ const Trains = {
       chosen.push(best); use[best.i]++; use[best.j]++;
       for (const s of best.stops) got.add(s.k);
     }
-    // the main station: of the major ones at least half the routes call at, the one nearest the middle of town
-    // (where the jobs and shops are thickest; not a junction out in the yards)
+    // the main station: of the major ones at least half the routes call at, the one with the most jobs and shops
+    // within a walk of it (in the middle of town; not a junction out in the yards, nor a stop by one big works)
     const calls = st.map(() => 0);
     for (const c of chosen) for (const s of c.stops) calls[s.k] += st[s.k].major ? 1 : 0;
-    let cx = 0, cz = 0, cw = 0;
-    for (const z of City.zones || []) { const w = (z.jobs + z.shop) ** 2; cx += z.x * w; cz += z.z * w; cw += w; }
-    if (cw) { cx /= cw; cz /= cw; } else { cx = Terrain.W / 2; cz = Terrain.D / 2; }
+    const WALK = 1000, busy = st.map((s) => {
+      let v = 0;
+      for (const z of City.zones || []) { const d = Math.hypot(z.x - s.x, z.z - s.z); if (d < WALK) v += (z.jobs + z.shop) * (1 - d / WALK); }
+      return v;
+    });
     const top = Math.max(...calls);
-    let main = -1, md = Infinity;
-    st.forEach((s, k) => { const d = Math.hypot(s.x - cx, s.z - cz); if (top && calls[k] * 2 >= top && d < md) { md = d; main = k; } });
+    let main = -1, mv = -1;
+    st.forEach((s, k) => { if (top && calls[k] * 2 >= top && busy[k] > mv) { mv = busy[k]; main = k; } });
     if (main < 0) { main = st.findIndex((s) => s.major); if (main < 0) main = 0; }
     this.main = main;
     chosen.forEach((c, n) => {
