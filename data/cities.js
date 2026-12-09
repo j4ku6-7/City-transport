@@ -15,7 +15,7 @@ window.CITIES = {
   "tracks": 0,
   "wires": 321,
   "stations": 1,
-  "bytes": 1698745
+  "bytes": 1701217
  },
  "kosice": {
   "key": "kosice",
@@ -32,7 +32,7 @@ window.CITIES = {
   "tracks": 445,
   "wires": 390,
   "stations": 8,
-  "bytes": 18022938
+  "bytes": 18033526
  },
  "bern": {
   "key": "bern",
@@ -49,6 +49,23 @@ window.CITIES = {
   "tracks": 473,
   "wires": 353,
   "stations": 10,
-  "bytes": 8136613
+  "bytes": 8146007
+ },
+ "lausanne": {
+  "key": "lausanne",
+  "name": "Lausanne",
+  "region": "Switzerland",
+  "level": "Expert",
+  "about": "Built up a hillside: 450 m from the lake at Ouchy to Epalinges above, streets climbing 10% and more, the old town on its ridges between ravines bridged at roof height. Trolleybuses and a rack-steep metro do the climbing; buses struggle.",
+  "w": 652,
+  "h": 542,
+  "cell": 10.0,
+  "minH": 370,
+  "maxH": 800,
+  "buildings": 16261,
+  "tracks": 50,
+  "wires": 1285,
+  "stations": 3,
+  "bytes": 7338590
  }
 };
