@@ -225,27 +225,36 @@ const City = {
   },
   // heights along a deck: P are its points {x, z} (from one abutment to the other), yA and yB the heights there,
   // g the steepest gradient. Returns { S, Y }: distance and height every ~2 m.
-  deckProfile(P, yA, yB, g = 0.05, skip = new Set()) {
-    const cum = [0];
-    for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z));
-    const L = cum[cum.length - 1], n = Math.max(1, Math.round(L / 2)), S = [], X = [], Z = [], D = [];
-    for (let k = 0, i = 0; k <= n; k++) {
-      const s = L * k / n;
-      while (i < P.length - 2 && cum[i + 1] < s) i++;
-      const a = P[i], b = P[i + 1], t = clamp((s - cum[i]) / ((cum[i + 1] - cum[i]) || 1), 0, 1), l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-      S.push(s); X.push(lerp(a.x, b.x, t)); Z.push(lerp(a.z, b.z, t)); D.push([(b.x - a.x) / l, (b.z - a.z) / l]);
+  // (memo: an object kept for the same P, to work out what lies under it only once, while the ground stays as it is)
+  deckProfile(P, yA, yB, g = 0.05, skip = new Set(), memo = null) {
+    let m = memo && memo.S ? memo : null;
+    if (!m) {
+      const cum = [0];
+      for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z));
+      const L = cum[cum.length - 1], n = Math.max(1, Math.round(L / 2)), S = [], X = [], Z = [], D = [];
+      for (let k = 0, i = 0; k <= n; k++) {
+        const s = L * k / n;
+        while (i < P.length - 2 && cum[i + 1] < s) i++;
+        const a = P[i], b = P[i + 1], t = clamp((s - cum[i]) / ((cum[i + 1] - cum[i]) || 1), 0, 1), l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        S.push(s); X.push(lerp(a.x, b.x, t)); Z.push(lerp(a.z, b.z, t)); D.push([(b.x - a.x) / l, (b.z - a.z) / l]);
+      }
+      // what it must clear (c), the ground, and how high what it clears is (where the elevation data already holds
+      // the deck, it is no higher than that)
+      const ground = [], C = [], base = [], info = {};
+      if (L >= 12) S.forEach((s, k) => {
+        ground.push(Terrain.height(X[k], Z[k]));
+        C.push(s > 6 && s < L - 6 ? this.clearanceAt(X[k], Z[k], D[k][0], D[k][1], skip, info) : 0);
+        base.push(info.base);
+      });
+      m = { L, S, ground, C, base };
+      if (memo) Object.assign(memo, m);
     }
+    const { L, S, ground, C, base } = m;
     const chord = (k) => lerp(yA, yB, S[k] / (L || 1));
     if (L < 12) return { S, Y: S.map((_, k) => chord(k)), needA: 0, needB: 0 };
-    // what it must clear, and the ground (where the elevation data already holds the deck, it is no higher than that)
-    const info = {};
     const req = S.map((s, k) => {
-      const ground = Terrain.height(X[k], Z[k]);
-      let r = ground + 0.4;                                    // never under the ground
-      if (s > 6 && s < L - 6) {
-        const c = this.clearanceAt(X[k], Z[k], D[k][0], D[k][1], skip, info);
-        if (c) r = Math.max(r, Math.min(ground, chord(k), Terrain.measured ? info.base : Infinity) + c);
-      }
+      let r = ground[k] + 0.4;                                 // never under the ground
+      if (C[k]) r = Math.max(r, Math.min(ground[k], chord(k), Terrain.measured ? base[k] : Infinity) + C[k]);
       return r;
     });
     // how much higher each abutment would have to be to reach everything at gradient g
@@ -253,10 +262,12 @@ const City = {
     for (let j = 0; j < S.length; j++) { needA = Math.max(needA, req[j] - g * S[j] - yA); needB = Math.max(needB, req[j] - g * (L - S[j]) - yB); }
     // the chord with a slight hog, raised to every requirement with ramps at gradient g either side of it
     const hog = Terrain.measured ? 0 : Math.min(0.012 * L, 1.5);   // measured: straight between the real ends
+    // (the ramps: at each point the highest of every requirement less g per metre away, forwards then back)
+    const E = req.slice();
+    for (let k = 1; k < S.length; k++) E[k] = Math.max(E[k], E[k - 1] - g * (S[k] - S[k - 1]));
+    for (let k = S.length - 2; k >= 0; k--) E[k] = Math.max(E[k], E[k + 1] - g * (S[k + 1] - S[k]));
     const Y = S.map((s, k) => {
-      const t = s / L;
-      let y = chord(k) + hog * 4 * t * (1 - t);
-      for (let j = 0; j < S.length; j++) y = Math.max(y, req[j] - g * Math.abs(s - S[j]));
+      const t = s / L, y = Math.max(chord(k) + hog * 4 * t * (1 - t), E[k]);
       // it must still come down to its ends: steeper ramps if it can't clear something at an ordinary gradient
       return Math.min(y, yA + 0.12 * s, yB + 0.12 * (L - s));
     });
@@ -713,29 +724,33 @@ const City = {
     // main lines first, the longest first: a joint they settle, later pieces keep to
     rails.sort((a, b) => a.siding - b.siding || b.L - a.L);
     const fixed = new Map(), key = (p) => Math.round(p.x / 1.5) * 100000 + Math.round(p.z / 1.5);
-    // is (x, z) on a street (not one up on a bridge): the street pieces round each 50 m cell, gathered once
-    const SG = this.G, cells = new Map();
-    const segsAt = (ci, cj) => {
+    // is (x, z) on a street (not one up on a bridge): the street pieces that come near each 10 m cell, from the
+    // streets' own index (cells of this.G), as the tracks come to it
+    const SG = 10, cells = new Map();
+    const segsIn = (ci, cj) => {
       const k = ci * 100000 + cj;
       let out = cells.get(k);
       if (out) return out;
       out = [];
-      const seen = new Set();
+      const x0 = ci * SG, z0 = cj * SG, gi = Math.floor((x0 + SG / 2) / this.G), gj = Math.floor((z0 + SG / 2) / this.G), seen = new Set();
       for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
-        const l = this.grid.get((ci + di) * 100000 + cj + dj);
+        const l = this.grid.get((gi + di) * 100000 + gj + dj);
         if (!l) continue;
         for (let q = 0; q < l.length; q += 2) {
-          const e = this.edges[l[q]], i = l[q + 1], id = l[q] * 4096 + i;
+          const e = this.edges[l[q]], i = l[q + 1], id = l[q] * 65536 + i;
           if (e.bridge || e.tunnel || e.cls === TRAMWAY || seen.has(id)) continue;
           seen.add(id);
-          out.push(e.pts[i].x, e.pts[i].z, e.pts[i + 1].x, e.pts[i + 1].z, e.width / 2 + 0.5);
+          const a = e.pts[i], b = e.pts[i + 1], h = e.width / 2 + 0.5;
+          if (Math.max(a.x, b.x) < x0 - h || Math.min(a.x, b.x) > x0 + SG + h || Math.max(a.z, b.z) < z0 - h || Math.min(a.z, b.z) > z0 + SG + h) continue;
+          out.push(a.x, a.z, b.x, b.z, h);
         }
       }
       cells.set(k, out);
       return out;
     };
     const street = (x, z) => {
-      const L = segsAt(Math.floor(x / SG), Math.floor(z / SG));
+      const L = segsIn(Math.floor(x / SG), Math.floor(z / SG));
+      if (!L.length) return false;
       for (let q = 0; q < L.length; q += 5) {
         const ax = L[q], az = L[q + 1], dx = L[q + 2] - ax, dz = L[q + 3] - az, h = L[q + 4];
         const t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1e-9), 0, 1), px = ax + dx * t - x, pz = az + dz * t - z;
@@ -743,10 +758,15 @@ const City = {
       }
       return false;
     };
-    for (const r of rails) {
-      // samples every ~2 m: the ground (the middle of three readings across the bed), held at settled joints and
-      // at the streets it crosses
-      const S = [], X = [], Z = [], w = [], g = [];
+    // (where track runs on off a bridge: the ground model has the bridge taken out, and drops away at the abutment)
+    const deckEnd = new Set();
+    for (const [fl, f] of this.map.rails || []) if (fl & 4 && !(fl & 2) && f.length >= 4) { deckEnd.add(key({ x: f[0] / 10, z: f[1] / 10 })); deckEnd.add(key({ x: f[f.length - 2] / 10, z: f[f.length - 1] / 10 })); }
+    // samples every ~2 m: the ground (the middle of three readings across the bed; within 10 m of a bridge's end,
+    // the embankment's: the highest within 8 m on)
+    // (each loop over the tracks here a function of its own: one small function is quick to optimise, where a loop
+    // in this long one waits for the whole of it)
+    const sampleOne = (r) => {
+      const S = [], X = [], Z = [], g = [];
       let acc = 0;
       for (let i = 0; i < r.P.length - 1; i++) {
         const a = r.P[i], b = r.P[i + 1], l = Math.hypot(b.x - a.x, b.z - a.z), m = Math.max(1, Math.ceil(l / H));
@@ -756,15 +776,109 @@ const City = {
           const x = lerp(a.x, b.x, k / m), z = lerp(a.z, b.z, k / m);
           const y0 = T.height(x, z), y1 = T.height(x + nx * 2, z + nz * 2), y2 = T.height(x - nx * 2, z - nz * 2);
           S.push(acc + l * k / m); X.push(x); Z.push(z);
-          g.push(Math.max(Math.min(y0, y1), Math.min(Math.max(y0, y1), y2))); w.push(1);
+          g.push(Math.max(Math.min(y0, y1), Math.min(Math.max(y0, y1), y2)));
         }
         acc += l;
       }
       const n = S.length;
-      if (n < 3) continue;
+      if (n && deckEnd.has(key({ x: X[0], z: Z[0] }))) for (let i = 0; i < n && S[i] < 10; i++) for (let j = i + 1; j < n && S[j] - S[i] <= 8; j++) g[i] = Math.max(g[i], g[j]);
+      if (n && deckEnd.has(key({ x: X[n - 1], z: Z[n - 1] }))) for (let i = n - 1; i >= 0 && S[n - 1] - S[i] < 10; i--) for (let j = i - 1; j >= 0 && S[i] - S[j] <= 8; j--) g[i] = Math.max(g[i], g[j]);
+      // (and where it is off the map, 0, or on a street it crosses, 2)
+      const at = Uint8Array.from(S, (_, i) => (!T.inside(X[i], Z[i]) ? 0 : street(X[i], Z[i]) ? 2 : 1));
+      Object.assign(r, { S, X, Z, g, at, sy: X.map((x, i) => (at[i] === 2 ? T.height(x, Z[i]) : 0)) });
+    };
+    for (const r of rails) sampleOne(r);
+    // Tracks side by side are one formation, level across as a yard is: where a track runs within 6.5 m of one
+    // already graded, alongside it (not crossing it, nor off past its end) and on ground about as high, it is held
+    // to that one's height. So the tracks are graded outwards from the first: next, the one with the most of its
+    // length beside those done (a new start, where none is, from the main lines and the longest)
+    // (the samples by 8 m cell: [track, sample, ...]; and each sample's heading)
+    const NG = 8, sgrid = new Map();
+    let nb = 0;
+    rails.forEach((r, k) => {
+      const n = r.S.length, DX = r.DX = new Float64Array(n), DZ = r.DZ = new Float64Array(n);
       for (let i = 0; i < n; i++) {
-        if (!T.inside(X[i], Z[i])) w[i] = 0.02;                       // (off the map: no ground to go by)
-        else if (street(X[i], Z[i])) { w[i] = 1e6; g[i] = T.height(X[i], Z[i]); }
+        const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1), dx = r.X[b] - r.X[a], dz = r.Z[b] - r.Z[a], l = Math.hypot(dx, dz) || 1;
+        DX[i] = dx / l; DZ[i] = dz / l;
+        const c = Math.floor(r.X[i] / NG) * 100000 + Math.floor(r.Z[i] / NG);
+        let s = sgrid.get(c); if (!s) sgrid.set(c, s = []);
+        s.push(k, i); nb++;
+      }
+    });
+    // (for the search beside, each cell's samples as x, z, ground, track, sample, ..., all in one array)
+    const BX = new Float64Array(nb * 5), bgrid = new Map();
+    let pos = 0;
+    for (const [c, s] of sgrid) {
+      const a = pos;
+      for (let q = 0; q < s.length; q += 2) { const r = rails[s[q]], i = s[q + 1]; BX[pos] = r.X[i]; BX[pos + 1] = r.Z[i]; BX[pos + 2] = r.g[i]; BX[pos + 3] = s[q]; BX[pos + 4] = i; pos += 5; }
+      bgrid.set(c, BX.subarray(a, pos));
+    }
+    // (per track: the nearest sample of each other track beside each of its samples, as [track, sample, distance,
+    // ...] in one list bl, sample i's from bo[i] to bo[i + 1]; the cells round a sample as for the one before, where
+    // they are the same)
+    const stamp = new Int32Array(rails.length).fill(-1), bj = new Int32Array(rails.length), bd2 = new Float64Array(rails.length), touched = [], cl = [];
+    let st = 0;
+    const beside = rails.map((r, k) => {
+      const n = r.S.length, bo = new Int32Array(n + 1), bl = [];
+      let ci0 = NaN, ci1 = NaN, cj0 = NaN, cj1 = NaN;
+      for (let i = 0; i < n; i++) {
+        bo[i] = bl.length;
+        const x = r.X[i], z = r.Z[i], gi = r.g[i];
+        const a0 = Math.floor((x - 6.5) / NG), a1 = Math.floor((x + 6.5) / NG), b0 = Math.floor((z - 6.5) / NG), b1 = Math.floor((z + 6.5) / NG);
+        if (a0 !== ci0 || a1 !== ci1 || b0 !== cj0 || b1 !== cj1) {
+          ci0 = a0; ci1 = a1; cj0 = b0; cj1 = b1; cl.length = 0;
+          for (let ci = a0; ci <= a1; ci++) for (let cj = b0; cj <= b1; cj++) { const l = bgrid.get(ci * 100000 + cj); if (l) cl.push(l); }
+        }
+        st++; touched.length = 0;
+        for (let c = 0; c < cl.length; c++) {
+          const l = cl[c];
+          for (let q = 0; q < l.length; q += 5) {
+            const dx = l[q] - x, dz = l[q + 1] - z, d2 = dx * dx + dz * dz;
+            if (d2 > 42.25 || Math.abs(l[q + 2] - gi) > 2.5) continue;
+            const o = l[q + 3];
+            if (o === k) continue;
+            if (stamp[o] !== st) { stamp[o] = st; touched.push(o); bj[o] = l[q + 4]; bd2[o] = d2; } else if (d2 < bd2[o]) { bj[o] = l[q + 4]; bd2[o] = d2; }
+          }
+        }
+        if (!touched.length) continue;
+        const ux = r.DX[i], uz = r.DZ[i];
+        for (const o of touched) {
+          const u = rails[o], j = bj[o], vx = u.DX[j], vz = u.DZ[j], m = u.S.length;
+          if (Math.abs(ux * vx + uz * vz) < 0.9) continue;
+          if (j === 0 && (x - u.X[0]) * vx + (z - u.Z[0]) * vz < -0.5) continue;
+          if (j === m - 1 && (x - u.X[m - 1]) * vx + (z - u.Z[m - 1]) * vz > 0.5) continue;
+          bl.push(o, j, Math.sqrt(bd2[o]));
+        }
+      }
+      bo[n] = bl.length;
+      return { bo, bl };
+    });
+    const N = rails.length, score = new Float64Array(N), done = new Uint8Array(N), order = [], along = rails.map(() => new Map());
+    beside.forEach(({ bl }, k) => { for (let q = 0; q < bl.length; q += 3) along[k].set(bl[q], (along[k].get(bl[q]) || 0) + 1); });
+    for (let step = 0; step < N; step++) {
+      let pick = -1;
+      for (let k = 0; k < N; k++) if (!done[k] && score[k] > 0 && (pick < 0 || score[k] > score[pick])) pick = k;
+      if (pick < 0) for (let k = 0; k < N; k++) if (!done[k]) { pick = k; break; }
+      done[pick] = 1; order.push(pick);
+      for (const o of along[pick].keys()) if (!done[o]) score[o] += along[o].get(pick) || along[pick].get(o);
+    }
+    // each track graded: held at settled joints (and the decks' ends), at the streets it crosses, and beside a
+    // track already graded (or a deck: see below)
+    const gradeOne = (k) => {
+      const r = rails[k], { S, X, Z } = r, n = S.length, g = r.g.slice(), w = new Array(n).fill(1), { bo, bl } = beside[k];
+      if (n < 3) return;
+      for (let i = 0; i < n; i++) {
+        if (!r.at[i]) { w[i] = 0.02; continue; }                           // (off the map: no ground to go by)
+        if (r.at[i] === 2) { w[i] = 1e6; g[i] = r.sy[i]; continue; }
+        let by = null, bd = Infinity;
+        for (let q = bo[i]; q < bo[i + 1]; q += 3) {
+          const u = rails[bl[q]];
+          if (!u.Y || bl[q + 2] >= bd || Math.abs(u.Y[bl[q + 1]] - r.g[i]) > 6) continue;
+          by = u.Y[bl[q + 1]]; bd = bl[q + 2];
+        }
+        const dk = r.deck && r.deck[i];
+        if (dk && dk[1] < bd) by = dk[0];
+        if (by !== null) { w[i] = 1e6; g[i] = by; }
       }
       for (const i of [0, n - 1]) { const k = key({ x: X[i], z: Z[i] }); if (fixed.has(k)) { w[i] = 1e6; g[i] = fixed.get(k); } }
       const Ls = r.siding ? 60 : 130, lam = Math.pow(Ls / (2 * Math.PI * H), 4), G = r.siding ? 0.05 : 0.035;
@@ -779,14 +893,159 @@ const City = {
       for (let i = 0; i < n; i++) { const z = (Up[i] + Lo[i]) / 2; Zp[i] = B[i] > A[i] ? (A[i] + B[i]) / 2 : clamp(z, B[i], A[i]); }
       Y = this.smoothSolve(w.map((x) => (x >= 1e6 ? x : 1)), Array.from(Zp, (z, i) => (w[i] >= 1e6 ? g[i] : z)), Math.pow(Ls * 0.4 / (2 * Math.PI * H), 4));
       for (const i of [0, n - 1]) { const k = key({ x: X[i], z: Z[i] }); if (!fixed.has(k)) fixed.set(k, Y[i]); }
-      r.S = S; r.X = X; r.Z = Z; r.Y = Y;
+      r.Y = Y;
+    };
+    for (const k of order) gradeOne(k);
+    // Where track runs on off a bridge, it is at the deck's end; and the deck's end stands on the embankment there,
+    // as high as the track is at most in the first 8 m on (the ground model, with the bridge taken out, drops away at
+    // the abutment). So: each such end from the tracks as graded, then the tracks graded again, held to the ends
+    // (and loadRailBridges builds the decks to the same heights)
+    const ends = new Set();
+    for (const r of rails) if (r.S.length) { ends.add(key({ x: r.X[0], z: r.Z[0] })); ends.add(key({ x: r.X[r.S.length - 1], z: r.Z[r.S.length - 1] })); }
+    const trackY = (x, z) => {
+      const ci = Math.floor(x / NG), cj = Math.floor(z / NG);
+      let y = null, bd = 3;
+      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+        const l = sgrid.get((ci + di) * 100000 + cj + dj);
+        if (!l) continue;
+        for (let q = 0; q < l.length; q += 2) {
+          const u = rails[l[q]], j = l[q + 1];
+          if (!u.Y) continue;
+          const d = Math.sqrt((u.X[j] - x) ** 2 + (u.Z[j] - z) ** 2);
+          if (d < bd) { bd = d; y = u.Y[j]; }
+        }
+      }
+      return y;
+    };
+    this.railDeckEnds = new Map();
+    for (const [fl, f] of this.map.rails || []) {
+      if (!(fl & 4) || fl & 2 || f.length < 4) continue;
+      const m = f.length / 2;
+      for (const [i, j] of [[0, 1], [m - 1, m - 2]]) {
+        const p = { x: f[2 * i] / 10, z: f[2 * i + 1] / 10 }, q = { x: f[2 * j] / 10, z: f[2 * j + 1] / 10 };
+        if (!ends.has(key(p))) continue;
+        const l = Math.hypot(p.x - q.x, p.z - q.z) || 1, ux = (p.x - q.x) / l, uz = (p.z - q.z) / l;
+        let y = -Infinity;
+        for (let d = 0; d <= 8; d += 2) { const x = p.x + ux * d, z = p.z + uz * d; y = Math.max(y, trackY(x, z) ?? T.height(x, z)); }
+        this.railDeckEnds.set(key(p), y);
+      }
+    }
+    if (this.railDeckEnds.size) {
+      // A deck that ends beside another one going on past it (its track already off it on the bank, where the
+      // next track's deck still crosses the slope, the ground model dropping away under both) ends no lower than
+      // that one is there; and track on the ground beside a deck is held to it as to a track. Side by side, on a deck or
+      // off it, the tracks are one formation. (Settled in turns: one end raised can raise the next deck's beside it)
+      // (the height of a deck beside the end p of piece t, q the point before it, that goes on at least 4 m past it;
+      // or, one that ends beside it too, the higher of the two ends: [height, whether it ends there])
+      const besideDeck = (decks, t, p, q) => {
+        const l = Math.hypot(p.x - q.x, p.z - q.z) || 1, ux = (p.x - q.x) / l, uz = (p.z - q.z) / l;
+        let y = null, bd = 6.5, ends = false;
+        for (const u of decks) {
+          if (u === t) continue;
+          const P = u.pts, on = P.some((c) => (c.x - p.x) * ux + (c.z - p.z) * uz > 4);
+          for (let i = 1; i < P.length; i++) {
+            const a = P[i - 1], b = P[i], ex = b.x - a.x, ez = b.z - a.z, L2 = ex * ex + ez * ez || 1e-9, f = ((p.x - a.x) * ex + (p.z - a.z) * ez) / L2;
+            if (f < 0 || f > 1) continue;
+            const d = Math.hypot(a.x + ex * f - p.x, a.z + ez * f - p.z);
+            if (d >= bd || Math.abs(ex * ux + ez * uz) < 0.9 * Math.sqrt(L2)) continue;
+            // (a deck that climbs steeper than track on the ground does, at its ends' behest, is no guide)
+            if (on) { if (Math.abs(b.y - a.y) <= 0.04 * Math.sqrt(L2)) { y = lerp(a.y, b.y, f); bd = d; ends = false; } continue; }
+            // (one that ends within 3 m of it: the two ends side by side)
+            const e = [P[0], P[P.length - 1]].find((c) => Math.abs((c.x - p.x) * ux + (c.z - p.z) * uz) < 3);
+            if (e) { y = e.y; bd = d; ends = true; }
+          }
+        }
+        return y === null ? null : [y, ends];
+      };
+      // (the decks as loadRailBridges will build them: where an end stands on the ground, it will be on the ground
+      // as the tracks there are graded)
+      const onBed = (x, z) => trackY(x, z) ?? T.height(x, z), memo = new Map();
+      let decks = this.railDeckPieces(onBed, memo);
+      for (let it = 0; it < 4; it++) {
+        let moved = false;
+        for (const t of decks) {
+          const R = t.raw, m = R.length;
+          for (const [p, q] of [[R[0], R[1]], [R[m - 1], R[m - 2]]]) {
+            const k = key(p), y0 = this.railDeckEnds.get(k);
+            if (y0 === undefined) continue;
+            const b = besideDeck(decks, t, p, q);
+            // (only ever up: an end from the ground is if anything too low, where the ground model drops away; two
+            // ends side by side are of one bridge, however far apart the ground model has them)
+            if (b && b[0] > y0 + 0.05 && b[0] < y0 + (b[1] ? 4 : 2.5)) { this.railDeckEnds.set(k, b[0]); moved = true; }
+          }
+        }
+        if (!moved) break;
+        decks = this.railDeckPieces(onBed, memo);
+      }
+      // (each track's samples: the nearest point of a deck beside it, about as high as the track first was)
+      const dgrid = new Map();
+      decks.forEach((u, o) => u.pts.forEach((c, j) => {
+        const g = Math.floor(c.x / NG) * 100000 + Math.floor(c.z / NG);
+        let l = dgrid.get(g); if (!l) dgrid.set(g, l = []);
+        l.push(o, j);
+      }));
+      // (the cells a deck comes within reach of)
+      const dnear = new Set();
+      for (const k of dgrid.keys()) { const ci = Math.floor(k / 100000), cj = k - ci * 100000; for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) dnear.add((ci + di) * 100000 + cj + dj); }
+      for (const r of rails) {
+        if (!r.Y || !r.S.some((_, i) => dnear.has(Math.floor(r.X[i] / NG) * 100000 + Math.floor(r.Z[i] / NG)))) continue;
+        r.deck = r.S.map((_, i) => {
+          const x = r.X[i], z = r.Z[i];
+          if (!dnear.has(Math.floor(x / NG) * 100000 + Math.floor(z / NG))) return null;
+          let near = null;
+          // (each deck's nearest point; then as for a track beside: alongside it, and not off past its end)
+          for (let ci = Math.floor((x - 6.5) / NG); ci <= Math.floor((x + 6.5) / NG); ci++) for (let cj = Math.floor((z - 6.5) / NG); cj <= Math.floor((z + 6.5) / NG); cj++) {
+            const l = dgrid.get(ci * 100000 + cj);
+            if (!l) continue;
+            for (let q = 0; q < l.length; q += 2) {
+              const c = decks[l[q]].pts[l[q + 1]], d = Math.hypot(c.x - x, c.z - z);
+              if (d >= 6.5) continue;
+              near = near || new Map();
+              const b = near.get(l[q]);
+              if (!b || d < b[1]) near.set(l[q], [l[q + 1], d]);
+            }
+          }
+          if (!near) return null;
+          const ux = r.DX[i], uz = r.DZ[i];
+          let best = null;
+          for (const [o, [j, d]] of near) {
+            const P = decks[o].pts, c = P[j];
+            if ((best && d >= best[1]) || Math.abs(c.y - r.Y[i]) > 1.2) continue;
+            const a = P[Math.max(0, j - 1)], b = P[Math.min(P.length - 1, j + 1)], vl = Math.hypot(b.x - a.x, b.z - a.z) || 1, vx = (b.x - a.x) / vl, vz = (b.z - a.z) / vl;
+            if (Math.abs(ux * vx + uz * vz) < 0.9 || Math.abs(b.y - a.y) > 0.04 * vl) continue;
+            if (j === 0 && (x - c.x) * vx + (z - c.z) * vz < -0.5) continue;
+            if (j === P.length - 1 && (x - c.x) * vx + (z - c.z) * vz > 0.5) continue;
+            best = [c.y, d];
+          }
+          return best;
+        });
+      }
+      fixed.clear();
+      for (const [k, y] of this.railDeckEnds) fixed.set(k, y);
+      for (const r of rails) { r.Y1 = r.Y; r.Y = null; }
+      // (each track again, in the same order; one that nothing it is held to has moved, as it was: no deck beside
+      // it, its ends where it had them, the tracks beside it as they were)
+      const moved = new Uint8Array(N);
+      for (const k of order) {
+        const r = rails[k], n = r.S.length, Y1 = r.Y1;
+        let need = !Y1 || (!!r.deck && r.deck.some(Boolean));
+        if (!need) for (const i of [0, n - 1]) { const q = key({ x: r.X[i], z: r.Z[i] }); if (fixed.has(q) && Math.abs(fixed.get(q) - Y1[i]) > 0.005) need = true; }
+        if (!need) { const { bl } = beside[k]; for (let q = 0; q < bl.length && !need; q += 3) if (moved[bl[q]]) need = true; }
+        if (!need) {
+          r.Y = Y1;
+          for (const i of [0, n - 1]) { const q = key({ x: r.X[i], z: r.Z[i] }); if (!fixed.has(q)) fixed.set(q, Y1[i]); }
+          continue;
+        }
+        gradeOne(k);
+        if (r.Y && (!Y1 || r.Y.some((y, i) => Math.abs(y - Y1[i]) > 0.005))) moved[k] = 1;
+      }
+      for (const r of rails) r.Y1 = null;
     }
     // ---- the ground to the profiles: each track's bed, nearest track first; the slopes beside eased into the
     // ground (where two tracks' slopes meet, the one nearer has it)
     // (each ground point: how far it is from the nearest track, and that track's height there)
     const BED = this.RAIL_BED, R = BED + this.RAIL_SIDE, bd = new FineStore(T.fnx, T.fnz, F), by = new FineStore(T.fnx, T.fnz, F), ids = [];
-    for (const r of rails) {
-      if (!r.Y) continue;
+    const carveOne = (r) => {
       const n = r.S.length, Rr = r.siding ? R - 2 : R;
       // (a stretch of up to five samples at a time: one box of ground points round it)
       for (let i0 = 0; i0 < n - 1; i0 += 5) {
@@ -812,7 +1071,8 @@ const City = {
           if (o === undefined || d < o) { bd.setXY(fi, fj, r.siding ? d + 0.5 : d); by.setXY(fi, fj, ybest); }
         }
       }
-    }
+    };
+    for (const r of rails) if (r.Y) carveOne(r);
     let moved = 0;
     // (the cells round a fine point refined: one, or on a cell's side two, at a corner four)
     const refineCell = (i, j) => { if (i >= 0 && j >= 0 && i < cw && j < T.nz - 1 && !T.R[j * cw + i]) T.refine([j * cw + i]); };
@@ -823,18 +1083,21 @@ const City = {
       if (ej) refineCell(i, j - 1);
       if (ei && ej) refineCell(i - 1, j - 1);
     };
-    for (const id of ids) {
-      const fi = id % T.fnx, fj = (id - fi) / T.fnx, x = fi * fc, z = fj * fc, d = bd.getXY(fi, fj), y = by.getXY(fi, fj);
-      if (!T.inside(x, z)) continue;
-      const cur = T.fine.getXY(fi, fj) ?? T.coarse(x, z);
-      let to = cur;
-      if (d <= BED) to = y;
-      else { const t = (d - BED) / this.RAIL_SIDE; to = y + (cur - y) * t * t * (3 - 2 * t); }
-      if (Math.abs(to - cur) < 0.06) continue;
-      if (street(x, z)) continue;
-      refineAround(fi, fj);
-      T.fine.setXY(fi, fj, to); moved++;
-    }
+    const apply = () => {
+      for (const id of ids) {
+        const fi = id % T.fnx, fj = (id - fi) / T.fnx, x = fi * fc, z = fj * fc, d = bd.getXY(fi, fj), y = by.getXY(fi, fj);
+        if (!T.inside(x, z)) continue;
+        const cur = T.fine.getXY(fi, fj) ?? T.coarse(x, z);
+        let to = cur;
+        if (d <= BED) to = y;
+        else { const t = (d - BED) / this.RAIL_SIDE; to = y + (cur - y) * t * t * (3 - 2 * t); }
+        if (Math.abs(to - cur) < 0.06) continue;
+        if (street(x, z)) continue;
+        refineAround(fi, fj);
+        T.fine.setXY(fi, fj, to); moved++;
+      }
+    };
+    apply();
     T.fixBorders();
     return moved;
   },
@@ -1248,17 +1511,24 @@ const City = {
   // ---------- railway bridges ----------
   // each its own deck from abutment to abutment, a point every ~2 m, lifted where it has to clear something
   // (a railway climbs gently: 2.5 % at most, unless its ends leave no other way)
-  loadRailBridges() {
-    // an end's height: the embankment it stands on (the ground model has the bridge taken out, and drops away
-    // right at the abutment), so the highest ground within 8 m on along the line
-    const end = (p, q) => {
-      const l = Math.hypot(p.x - q.x, p.z - q.z) || 1, ux = (p.x - q.x) / l, uz = (p.z - q.z) / l;
-      let y = -Infinity;
-      for (let d = 0; d <= 8; d += 2) y = Math.max(y, Terrain.height(p.x + ux * d, p.z + uz * d));
-      return y;
-    };
+  // a railway bridge's end height (p the end, q the point before it): the embankment it stands on (the ground model
+  // has the bridge taken out, and drops away right at the abutment), so the highest ground within 8 m on along the line
+  // (h: the ground's height)
+  railEndHeight(p, q, h = (x, z) => Terrain.height(x, z)) {
+    const l = Math.hypot(p.x - q.x, p.z - q.z) || 1, ux = (p.x - q.x) / l, uz = (p.z - q.z) / l;
+    let y = -Infinity;
+    for (let d = 0; d <= 8; d += 2) y = Math.max(y, h(p.x + ux * d, p.z + uz * d));
+    return y;
+  },
+  // each railway bridge piece with its deck's heights: { raw, pts, a, b, na, nb, siding } (its ends as gradeRails
+  // found them, before it graded the track on from them up to them; any other end on the ground, h)
+  railDeckPieces(h, memo = null) {
+    const ends = this.railDeckEnds || new Map();
+    const end = (p, q) => ends.get(Math.round(p.x / 1.5) * 100000 + Math.round(p.z / 1.5)) ?? this.railEndHeight(p, q, h);
     const deck = (pts, a, b) => {
-      const { S, Y } = this.deckProfile(pts, a, b, 0.025), out = [];
+      let mm = null;
+      if (memo) { mm = memo.get(pts.f); if (!mm) memo.set(pts.f, mm = {}); }
+      const { S, Y } = this.deckProfile(pts, a, b, 0.025, undefined, mm), out = [];
       let L = 0;
       for (let i = 0, k = 0; k < S.length; k++) {
         while (i < pts.length - 2 && L + Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z) < S[k]) { L += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z); i++; }
@@ -1272,6 +1542,7 @@ const City = {
       if (!(fl & 4) || fl & 2 || f.length < 4) continue;
       const raw = [];
       for (let i = 0; i < f.length; i += 2) raw.push({ x: f[i] / 10, z: f[i + 1] / 10 });
+      raw.f = f;
       const a = end(raw[0], raw[1]), b = end(raw[raw.length - 1], raw[raw.length - 2]);
       let L = 0;
       for (let i = 1; i < raw.length; i++) L += Math.hypot(raw[i].x - raw[i - 1].x, raw[i].z - raw[i - 1].z);
@@ -1281,14 +1552,15 @@ const City = {
     for (const t of list) t.pts = deck(t.raw, t.a, t.b);
     // an end that meets another bridge (a switch out on the deck, or the next piece of the same bridge) is as high
     // as that bridge's deck there, not the ground beyond it
+    for (const u of list) { u.x0 = Math.min(...u.raw.map((p) => p.x)) - 1.5; u.x1 = Math.max(...u.raw.map((p) => p.x)) + 1.5; u.z0 = Math.min(...u.raw.map((p) => p.z)) - 1.5; u.z1 = Math.max(...u.raw.map((p) => p.z)) + 1.5; }
     const deckAt = (t, p) => {
       let best = null;
       for (const u of list) {
-        if (u === t) continue;
+        if (u === t || p.x < u.x0 || p.x > u.x1 || p.z < u.z0 || p.z > u.z1) continue;
         for (let i = 1; i < u.pts.length; i++) {
           const a = u.pts[i - 1], b = u.pts[i], ex = b.x - a.x, ez = b.z - a.z, f = clamp(((p.x - a.x) * ex + (p.z - a.z) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
-          const d = Math.hypot(a.x + ex * f - p.x, a.z + ez * f - p.z);
-          if (d < 1.5 && (!best || d < best.d)) best = { d, y: lerp(a.y, b.y, f) };
+          const dx = a.x + ex * f - p.x, dz = a.z + ez * f - p.z, d = dx * dx + dz * dz;
+          if (d < 2.25 && (!best || d < best.d)) best = { d, y: lerp(a.y, b.y, f) };
         }
       }
       return best && best.y;
@@ -1298,10 +1570,25 @@ const City = {
       if (ya != null || yb != null) t.next = [ya ?? t.a, yb ?? t.b];
     }
     for (const t of list) if (t.next) t.pts = deck(t.raw, t.next[0], t.next[1]);
+    return list;
+  },
+  loadRailBridges() {
+    const list = this.railDeckPieces();
     // each track's pieces end to end as one bridge (where a joint has just the two pieces, one going on from the
     // other): an arch over a valley is then worked out over the whole crossing, not cut at the joints
     const used = new Set(), chains = [];
-    const other = (n, t) => (n.ends.length === 2 ? n.ends.find(([u]) => u !== t) : null);
+    // (the way out of a piece at its end w)
+    const out = (t, w) => {
+      const r = t.raw, p = w === 'a' ? r[0] : r[r.length - 1], q = w === 'a' ? r[1] : r[r.length - 2], l = Math.hypot(p.x - q.x, p.z - q.z) || 1;
+      return [(p.x - q.x) / l, (p.z - q.z) / l];
+    };
+    // (only on the way it was going: two pieces that leave a switch side by side, their far ends close, aren't one)
+    const other = (n, t) => {
+      const o = n.ends.length === 2 ? n.ends.find(([u]) => u !== t) : null;
+      if (!o) return null;
+      const [ax, az] = out(t, n === t.na ? 'a' : 'b'), [bx, bz] = out(o[0], o[1]);
+      return ax * bx + az * bz < -0.5 ? o : null;
+    };
     for (const t0 of list) {
       if (used.has(t0)) continue;
       used.add(t0);
@@ -2644,10 +2931,51 @@ const City = {
     };
     for (const t of rbs) {
       const pts = t.pts, mi = pts.length >> 1, m = pts[mi], [rx, rz] = norm(pts, mi);
-      useTile(m.x, m.z); B = RANKS[0];
       const nl = neighbour(t, m, rx, rz, -1), nr = neighbour(t, m, rx, rz, 1);
-      const span = [nl ? -nl / 2 : -2.4, nr ? nr / 2 : 2.4];
-      bridge(pts, 2.4, 0.3, [!nl, !nr], span, { kind: 'rail' });
+      t.span = [nl ? -nl / 2 : -2.4, nr ? nr / 2 : 2.4];
+    }
+    // (each deck's edge is free only where no other deck reaches over it: where tracks part at a switch, or one
+    // deck ends against another, the decks overlap)
+    const RG = 16, rgrid = new Map();
+    rbs.forEach((u) => {
+      for (let i = 1; i < u.pts.length; i++) {
+        const a = u.pts[i - 1], b = u.pts[i], r = 8;
+        for (let ci = Math.floor((Math.min(a.x, b.x) - r) / RG); ci <= Math.floor((Math.max(a.x, b.x) + r) / RG); ci++) {
+          for (let cj = Math.floor((Math.min(a.z, b.z) - r) / RG); cj <= Math.floor((Math.max(a.z, b.z) + r) / RG); cj++) {
+            const k = ci * 100000 + cj;
+            let l = rgrid.get(k); if (!l) rgrid.set(k, l = []);
+            l.push(u, i);
+          }
+        }
+      }
+    });
+    const underDeck = (t, x, z, y) => {
+      const l = rgrid.get(Math.floor(x / RG) * 100000 + Math.floor(z / RG));
+      if (!l) return false;
+      for (let q = 0; q < l.length; q += 2) {
+        const u = l[q], i = l[q + 1];
+        if (u === t) continue;
+        const a = u.pts[i - 1], b = u.pts[i], ex = b.x - a.x, ez = b.z - a.z, f = ((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez || 1e-9);
+        if ((i === 1 && f < 0) || (i === u.pts.length - 1 && f > 1)) continue;
+        const c = clamp(f, 0, 1), px = a.x + ex * c, pz = a.z + ez * c;
+        if (Math.abs(lerp(a.y, b.y, c) - y) > 1.5) continue;
+        // (how far that deck reaches on the side the point is)
+        const reach = (x - px) * -ez + (z - pz) * ex >= 0 ? u.span[1] : -u.span[0];
+        if (Math.hypot(x - px, z - pz) < reach + 0.3) return true;
+      }
+      return false;
+    };
+    for (const t of rbs) {
+      const pts = t.pts, m = pts[pts.length >> 1], span = t.span;
+      useTile(m.x, m.z); B = RANKS[0];
+      const free = span.map((o) => flagsOf(pts.map((p, i) => { const [rx, rz] = norm(pts, i); return !underDeck(t, p.x + rx * o, p.z + rz * o, p.y); })));
+      // (a railing only where the ground drops away beside the deck: not where the bank has come up to it, near an
+      // abutment, nor by track on the ground alongside)
+      const rails = span.map((o) => flagsOf(pts.map((p, i) => {
+        const [rx, rz] = norm(pts, i), sd = Math.sign(o);
+        return p.y + 0.3 - Math.min(gy(p.x + rx * (o + sd * 0.8), p.z + rz * (o + sd * 0.8)), gy(p.x + rx * (o + sd * 2), p.z + rz * (o + sd * 2))) > 1.5;
+      })));
+      bridge(pts, 2.4, 0.3, free, span, { kind: 'rail', rails });
       flatStrip(pts, span[0], span[1], 0.3, BALLAST);
       for (const o of [-0.75, 0.68]) flatStrip(pts, o, o + 0.07, 0.45, STEEL);
     }
