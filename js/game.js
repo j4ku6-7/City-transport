@@ -735,18 +735,20 @@ const Cloud = {
     let s = null;
     try { s = localStorage.getItem('citytransport.server'); } catch { /* ignore */ }
     if (s) return s.replace(/\/+$/, '');
-    if (/^https?:$/.test(location.protocol)) return location.origin;
     return this.found;
   },
   found: null, count: 0, DETECT_PORTS: [8652, 8653, 8654],
+  // the save server: the page's own address when node server.js serves it (a plain web host, as GitHub Pages or the
+  // Android app's own files, has none: its /api answers 404); opened as a file, one running on this computer
   async detect() {
     if (this.server()) return;
-    for (const port of this.DETECT_PORTS) {
+    const web = /^https?:$/.test(location.protocol), tries = web ? [location.origin] : this.DETECT_PORTS.map((p) => `http://localhost:${p}`);
+    for (const base of tries) {
       try {
-        const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 1200);
-        const r = await fetch(`http://localhost:${port}/api/ping`, { signal: ctl.signal, cache: 'no-store' });
+        const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), web ? 4000 : 1200);
+        const r = await fetch(`${base}/api/ping`, { signal: ctl.signal, cache: 'no-store' });
         clearTimeout(t);
-        if (r.ok && (await r.json()).ok) { this.found = `http://localhost:${port}`; return; }
+        if (r.ok && (await r.json()).ok) { this.found = base; return; }
       } catch { /* not there */ }
     }
   },

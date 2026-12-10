@@ -150,7 +150,7 @@ const App = {
         checking: 'Checking the save server…',
         saving: 'Saving to the server…',
         ok: Cloud.count
-          ? `Synced with the save server${Cloud.found ? ' on this computer (' + srv.replace(/^https?:\/\//, '') + ')' : ''}${at ? ' at ' + at : ''}: ${Cloud.count} cit${Cloud.count > 1 ? 'ies' : 'y'} saved under this ID. On another computer, open the server's address and enter this ID.`
+          ? `Synced with the save server${Cloud.found && /\/\/localhost:/.test(Cloud.found) ? ' on this computer (' + srv.replace(/^https?:\/\//, '') + ')' : ''}${at ? ' at ' + at : ''}: ${Cloud.count} cit${Cloud.count > 1 ? 'ies' : 'y'} saved under this ID. On another computer, open the server's address and enter this ID.`
           : 'Connected to the save server, but nothing is saved under this ID yet. Start a city, or import a save file.',
         offline: `Can't reach the save server${srv ? ' at ' + srv : ''}. Progress still saves in this browser and is uploaded once the server is back.`,
         conflict: 'Some cities were played on two computers. Pick which progress to keep on their cards.',

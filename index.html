@@ -275,5 +275,13 @@
 <script src="js/poles.js"></script>
 <script src="js/plans.js"></script>
 <script src="js/garage.js"></script>
+<script>
+  // offline play: served from a web address (GitHub Pages), the game's files are kept by sw.js so it runs with no
+  // connection too, as an app on a phone's home screen (not in the Android app: its files come with it)
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')
+    && location.hostname !== 'appassets.androidplatform.net' && !window.AndroidApp) {
+    addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { /* runs without */ }));
+  }
+</script>
 </body>
 </html>

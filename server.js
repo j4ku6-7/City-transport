@@ -19,7 +19,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
   '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json' };
 // only the game itself is served, never the saves folder or tools
-const PUBLIC = ['index.html', 'manifest.webmanifest', 'css/', 'js/', 'vendor/', 'data/', 'icons/'];
+const PUBLIC = ['index.html', 'manifest.webmanifest', 'sw.js', 'css/', 'js/', 'vendor/', 'data/', 'icons/'];
 
 fs.mkdirSync(SAVES, { recursive: true });
 

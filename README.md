@@ -4,7 +4,7 @@ A 3D public-transport manager on real cities, built with Three.js (vendored, no 
 
 Run the buses, trolleybuses and trams of a real city. Streets, buildings, rivers, rail and hills come from real map data. Every building holds homes, jobs, shops, schools or hotel beds; each day people plan trips between them and choose walking, the car or your lines, whichever gets them there quicker and more cheaply.
 
-**Run:** open `index.html` in a browser. Everything is loaded with plain script tags, so double-clicking the file works. To save to a server and play on several computers, run `node server.js` instead and open the address it prints (see below).
+**Play:** at https://j4ku6-7.github.io/City-transport/, or open `index.html` in a browser. Everything is loaded with plain script tags, so double-clicking the file works. To save to a server and play on several computers, run `node server.js` instead and open the address it prints (see below).
 
 ## Cities
 | City | Level | Start money | |
@@ -130,6 +130,9 @@ cd android && ./gradlew assembleDebug                   # → app/build/outputs/
 adb install -r app/build/outputs/apk/debug/app-debug.apk   # or copy the APK to the phone and open it
 ```
 `android/local.properties` says where the SDK is (`sdk.dir=/home/you/Android/Sdk`), or set `ANDROID_HOME`. The APK is signed with the debug key: fine to install yourself, not for the Play Store.
+
+## iPhone and iPad
+The game runs on an iPhone or iPad as a web app, from **https://j4ku6-7.github.io/City-transport/** (GitHub Pages, from this repository's `desktop` branch). Open it in Safari, then Share → **Add to Home Screen**: it starts full screen from its own icon and keeps its saves. Served from a web address, `sw.js` keeps the game's files, so it plays offline too: every city once it has been played online. (A native iOS app would need Xcode on a Mac.)
 
 ## Development
 `node tools/sim.js [city] [days]` runs the simulation without a browser: it builds a few lines automatically and prints each day's trips, riders and money.
