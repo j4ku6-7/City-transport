@@ -355,6 +355,7 @@ const App = {
     Render.init(scene);
     Traffic.init(scene);
     Trains.build(scene);
+    Myslava.init(scene, map);
     if (save) Game.restore(save);
     this.stopLabels = new Map();
 
@@ -1525,6 +1526,7 @@ const App = {
     Render.updateVehicles();
     Trains.draw();
     Render.updatePeople(dt);
+    Myslava.update(dt, this.camera);
     this.drawDemand();
     this.updateDetail();
     Lod.update(this.camera);
