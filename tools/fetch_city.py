@@ -570,6 +570,11 @@ BRIDGE_KINDS = {"beam": 1, "girder": 1, "humpback": 6, "simple-suspension": 1, "
                 "suspension": 5, "floating": 1, "cantilever": 1}
 # and from OSM's bridge=*: a viaduct (a row of spans across a valley) or a covered bridge (a roofed timber one)
 BRIDGE_TYPES = ("viaduct", "covered")
+# what the map doesn't say about a few landmark bridges, by OSM element: their material
+BRIDGE_FACTS = {
+    331291933: {"material": "steel"},     # Bern, Kirchenfeldbrücke (1883): two steel lattice arches
+    368816167: {"material": "steel"},     # Bern, Kornhausbrücke (1898): a steel lattice arch
+}
 
 
 def refresh_bridges(key):
@@ -610,7 +615,7 @@ def refresh_bridges(key):
         t = el.get("tags", {})
         kind = BRIDGE_KINDS.get(t.get("bridge:structure", ""), 0)
         name = t.get("name") or t.get("bridge:name") or ""
-        mat = t.get("material") or t.get("bridge:material") or ""
+        mat = t.get("material") or t.get("bridge:material") or BRIDGE_FACTS.get(el["id"], {}).get("material", "")
         typ = t.get("bridge") if t.get("bridge") in BRIDGE_TYPES else ""
         if el["type"] == "way":
             rings = [el.get("geometry", [])]

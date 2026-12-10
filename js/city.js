@@ -2730,6 +2730,16 @@ const City = {
           // two ribs under the deck's edges, and posts from them up to the deck
           const dr = clamp(span / 45, 1.3, 2.6), ribs = [lat[0] + 1.0, lat[1] - 1.0], RIB = steelArch ? STEELWORK : ARCH;
           for (const o of ribs) {
+            if (steelArch) {
+              // a steel arch is a lattice: an upper and a lower chord, and diagonals zigzagging between them
+              const at = (k, dy) => { const sk = A.s0 + span * k / n, q = along(pts, cum, sk); return { x: q.x + q.rx * o, y: A.y(sk) + dy, z: q.z + q.rz * o }; };
+              for (let k = 0; k < n; k++) {
+                bar(at(k, 0), at(k + 1, 0), 0.55, RIB); bar(at(k, -dr), at(k + 1, -dr), 0.55, RIB);
+                bar(at(k, k % 2 ? 0 : -dr), at(k + 1, k % 2 ? -dr : 0), 0.25, RIB);
+                bar(at(k, 0), at(k, -dr), 0.25, RIB);
+              }
+              continue;
+            }
             flatStrip(ap, o - 0.65, o + 0.65, 0, RIB);
             flatStrip(ap, o - 0.65, o + 0.65, -dr, RIB, true);
             wall(ap, o - 0.65, -dr, 0, RIB); wall(ap, o + 0.65, -dr, 0, RIB);
@@ -2739,8 +2749,9 @@ const City = {
             const sk = A.s0 + span * k / np, q = along(pts, cum, sk), y = A.y(sk), gap = q.y + top - 1.3 - y;
             if (gap < 0.5) continue;
             const ang = Math.atan2(-q.rz, q.rx);
-            for (const o of ribs) boxes.push([q.x + q.rx * o, y - 0.3, q.z + q.rz * o, gap + 0.3, ang, 0.8, 0.8, ARCH]);
-            boxes.push([q.x + q.rx * mid, y + gap - 0.7, q.z + q.rz * mid, 0.7, ang, wide - 2, 0.6, ARCH]);     // (a crossbeam)
+            const PST = steelArch ? STEELWORK : ARCH, pw = steelArch ? 0.45 : 0.8;
+            for (const o of ribs) boxes.push([q.x + q.rx * o, y - 0.3, q.z + q.rz * o, gap + 0.3, ang, pw, pw, PST]);
+            boxes.push([q.x + q.rx * mid, y + gap - 0.7, q.z + q.rz * mid, 0.7, ang, wide - 2, 0.6, PST]);     // (a crossbeam)
           }
         }
         // where it springs, the arch stands on a heavy concrete footing sunk into the bank: its face square to the

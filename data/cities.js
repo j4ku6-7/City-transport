@@ -49,7 +49,7 @@ window.CITIES = {
   "tracks": 473,
   "wires": 353,
   "stations": 10,
-  "bytes": 8146229
+  "bytes": 8146239
  },
  "lausanne": {
   "key": "lausanne",
