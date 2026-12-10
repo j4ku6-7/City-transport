@@ -1806,11 +1806,12 @@ const City = {
       }
       B.I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 4, base + 6, base + 5, base + 5, base + 6, base + 7);
     };
-    // a vertical face along points on the ground (x, z), from y1 to y2 above it, seen from both sides
-    const groundWall = (pts, y1, y2) => {
+    // a vertical face along points on the ground (x, z), from y1 to y2 above it (deck: above their own heights y),
+    // seen from both sides
+    const groundWall = (pts, y1, y2, deck = false) => {
       col.setHex(KERB);
       const base = B.P.length / 3;
-      for (let f = 0; f < 2; f++) for (const p of pts) { const y = gy(p.x, p.z); push(p.x, y + y2, p.z); push(p.x, y + y1, p.z); }
+      for (let f = 0; f < 2; f++) for (const p of pts) { const y = deck ? p.y : gy(p.x, p.z); push(p.x, y + y2, p.z); push(p.x, y + y1, p.z); }
       const back = base + 2 * pts.length;
       for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i, j = back + 2 * i; B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, j, j + 2, j + 1, j + 1, j + 2, j + 3); }
     };
@@ -1883,11 +1884,23 @@ const City = {
     // the stretches of one side of a street where a pavement fits: not on another street or a junction, not on tram track
     const paveRuns = (e, side, s0, s1) => {
       const w = e.width / 2, runs = [], n = Math.max(1, Math.ceil((s1 - s0) / 3));
+      // (only what is at the street's own level: not a street, a junction or a track under a bridge, nor a bridge
+      // over the street)
+      const lvl = (f, s) => (f.bridge ? f.poly.at(s).y : this.profY(f, s));
+      const nearAt = (x, z, y) => {
+        const skip = new Set([e]);
+        for (let k = 0; k < 4; k++) {
+          const ne = this.nearestEdge(x, z, 14, (f) => !skip.has(f) && road(f) && f.cls !== PED);
+          if (!ne || Math.abs(lvl(ne.e, ne.s) - y) < 2.5) return ne;
+          skip.add(ne.e);
+        }
+        return null;
+      };
       let start = null, last = null;
       for (let k = 0; k <= n; k++) {
-        const s = s0 + (s1 - s0) * k / n, q = e.poly.at(s), x = q.x - q.dz * side * (w + 1.1), z = q.z + q.dx * side * (w + 1.1);
-        const ne = this.nearestEdge(x, z, 14, (f) => f !== e && road(f) && f.cls !== PED);
-        const ok = !(ne && ne.d < ne.e.width / 2 + 0.9) && !inJunction(x, z) && !this.tracksNear(x, z, q.dx, q.dz, 2.2).length;
+        const s = s0 + (s1 - s0) * k / n, q = e.poly.at(s), x = q.x - q.dz * side * (w + 1.1), z = q.z + q.dx * side * (w + 1.1), y = lvl(e, s);
+        const ne = nearAt(x, z, y);
+        const ok = !(ne && ne.d < ne.e.width / 2 + 0.9) && !inJunction(x, z, y) && !this.tracksNear(x, z, q.dx, q.dz, 2.2).some((t) => !(Math.abs(t.y - y) > 2.5));
         if (ok) { if (start === null) start = s; last = s; }
         if ((!ok || k === n) && start !== null) { if (last - start >= 8) runs.push([start, last]); start = null; }
       }
@@ -1900,11 +1913,12 @@ const City = {
     // mitred into each other. A corner between two streets is rounded as kerbs are built, the tighter the smaller the
     // street, and the pavement (or the verge) goes round it; along the straight side of a T it carries straight on.
     const key = (e, atA) => e.id * 2 + (atA ? 0 : 1);
-    const trim = new Map(), miter = new Map(), junctions = [];
+    const trim = new Map(), miter = new Map(), junctions = [], mitred = [];
     // where each side of a street's pavement starts at a junction (key -> { side: [metres from the node, whether a
-    // corner's pavement carries on from it there] }; side as offsets go: 1 right of the street's way, -1 left), and the
-    // pieces round the corners and across the straight sides
-    const paveFrom = new Map(), cornerPieces = [];
+    // corner's pavement carries on from it there] }; side as offsets go: 1 right of the street's way, -1 left), the
+    // pieces round the corners and across the straight sides, and the straight sides of junctions out on a deck
+    // (where the deck's edge is carried across from one street's to the next's)
+    const paveFrom = new Map(), cornerPieces = [], deckJoins = [];
     const ground = (e, x, z, s) => (e.bridge ? e.poly.at(s).y : this.profY(e, s));
     const inside = (r, x, z) => {
       let c = false;
@@ -1941,8 +1955,9 @@ const City = {
     // a point o metres out beyond an arm's kerb on side sd (1: towards the next arm round, -1: the one before), d metres
     // out from the node
     const kerbAt = (a, d, sd, o = 0) => {
-      const q = a.e.poly.at(a.atA ? d : a.e.len - d), ox = a.atA ? q.dx : -q.dx, oz = a.atA ? q.dz : -q.dz;
-      return { x: q.x - oz * (a.w + o) * sd, z: q.z + ox * (a.w + o) * sd };
+      const s = a.atA ? d : a.e.len - d, q = a.e.poly.at(s), ox = a.atA ? q.dx : -q.dx, oz = a.atA ? q.dz : -q.dz;
+      // (and the street's height there, for a corner out on a deck)
+      return { x: q.x - oz * (a.w + o) * sd, z: q.z + ox * (a.w + o) * sd, y: ground(a.e, q.x, q.z, s) };
     };
     // a rounded corner's kerb (o = 0), or the back of its pavement or verge (o metres out): from a's kerb, sa along it,
     // round to b's, sb along it. On the circle that touches both kerbs (as straight lines from the node), its ends put
@@ -1971,6 +1986,7 @@ const City = {
           const dx = A.atA ? A.ux : -A.ux, dz = A.atA ? A.uz : -A.uz, k = 1 / Math.max(0.5, tx * dx + tz * dz);
           miter.set(key(A.e, A.atA), [-tz * k, tx * k]);
         }
+        mitred.push([n, arms[0], arms[1]]);
         continue;
       }
       arms.sort((a, b) => a.ang - b.ang);
@@ -2036,6 +2052,8 @@ const City = {
       // the pavements and verges at the corners (only where the outline kept its kerbs: otherwise the pavements just
       // stop short of the junction, as at a sharp corner)
       const whole = outline === ring;
+      // (out on a deck: where two decks meet along a straight side, the edge is carried across between them)
+      if (air) for (const c of cs) if (c.kind === 'straight' && c.a.e.bridge && c.b.e.bridge && c.a.e !== c.b.e) deckJoins.push(c);
       const startOf = (a, c, along) => (whole && c.kind === 'round' ? [c[along], c.a.pave || c.b.pave] : whole && c.kind === 'straight' && c.a.pave && c.b.pave && c.phi < Math.PI + 1.2 ? [a.t, true] : [a.t + 0.4, false]);
       for (let i = 0; i < m; i++) {
         const a = arms[i], next = startOf(a, cs[i], 'sa'), prev = startOf(a, cs[(i + m - 1) % m], 'sb');
@@ -2047,7 +2065,7 @@ const City = {
         if (c.kind === 'round' && (a.pave || b.pave)) cornerPieces.push({ x: n.x, z: n.z, pave: true, inner: c.kerb, outer: arcOf(n, c, 2.2), open: [a.pave, b.pave] });
         else if (c.kind === 'round' && (a.verge || b.verge)) cornerPieces.push({ x: n.x, z: n.z, pave: false, inner: c.kerb, outer: arcOf(n, c, 1) });
         else if (c.kind === 'straight' && a.pave && b.pave && c.phi < Math.PI + 1.2) {
-          cornerPieces.push({ x: n.x, z: n.z, pave: true, inner: [kerbAt(a, a.t, 1), kerbAt(b, b.t, -1)], outer: [kerbAt(a, a.t, 1, 2.2), kerbAt(b, b.t, -1, 2.2)], open: [true, true] });
+          cornerPieces.push({ x: n.x, z: n.z, pave: true, inner: [kerbAt(a, a.t, 1), kerbAt(b, b.t, -1)], outer: [kerbAt(a, a.t, 1, 2.2), kerbAt(b, b.t, -1, 2.2)], open: [true, true], air });
         }
       }
     }
@@ -2062,9 +2080,9 @@ const City = {
         l.push(k);
       }
     });
-    const inJunction = (x, z) => {
+    const inJunction = (x, z, y) => {
       const l = jgrid.get(Math.floor(x / JG) * 100000 + Math.floor(z / JG));
-      return !!l && l.some((k) => inside(junctions[k].ring, x, z));
+      return !!l && l.some((k) => !(Math.abs(junctions[k].c.y - y) > 2.5) && inside(junctions[k].ring, x, z));
     };
     const endsOf = (e, s0, s1) => ({ a: s0 < 0.01 ? miter.get(key(e, true)) : null, b: s1 > e.len - 0.01 ? miter.get(key(e, false)) : null });
     // where one side of a street's pavement starts at end atA (metres from that end), and whether a corner's
@@ -2101,6 +2119,36 @@ const City = {
       }
       return gaps.length >= 2 ? gaps.sort((a, b) => a - b)[gaps.length >> 1] : null;
     };
+    // is (x, z), at height y, out on another street's deck than e's (within its width and not off past its ends)
+    const DG = 16, dgrid = new Map();
+    for (const o of decks) for (let i = 1; i < o.pts.length; i++) {
+      const a = o.pts[i - 1], b = o.pts[i], r = deckHalf(o) + 1;
+      for (let ci = Math.floor((Math.min(a.x, b.x) - r) / DG); ci <= Math.floor((Math.max(a.x, b.x) + r) / DG); ci++) {
+        for (let cj = Math.floor((Math.min(a.z, b.z) - r) / DG); cj <= Math.floor((Math.max(a.z, b.z) + r) / DG); cj++) {
+          const k = ci * 100000 + cj;
+          let l = dgrid.get(k); if (!l) dgrid.set(k, l = []);
+          l.push(o, i);
+        }
+      }
+    }
+    const onOtherDeck = (e, x, z, y) => {
+      const l = dgrid.get(Math.floor(x / DG) * 100000 + Math.floor(z / DG));
+      if (!l) return false;
+      for (let q = 0; q < l.length; q += 2) {
+        const o = l[q], i = l[q + 1];
+        if (o === e) continue;
+        const a = o.pts[i - 1], b = o.pts[i], ex = b.x - a.x, ez = b.z - a.z, f = ((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez || 1e-9);
+        if ((i === 1 && f < 0) || (i === o.pts.length - 1 && f > 1)) continue;
+        const t = clamp(f, 0, 1);
+        if (Math.abs(lerp(a.y, b.y, t) - y) < 1.5 && Math.hypot(a.x + ex * t - x, a.z + ez * t - z) < deckHalf(o) + 0.3) return true;
+      }
+      return false;
+    };
+    // a deck's edge at offset o along its points, flagged where it is free: not on another deck (where two part at a
+    // fork, or one runs onto another at a junction out on a bridge, each edge stops where it meets the other's)
+    const edgeFree = (e, pts, o) => flagsOf(pts.map((p, i) => { const [rx, rz] = norm(pts, i); return !onOtherDeck(e, p.x + rx * o, p.z + rz * o, p.y); }));
+    // each street deck as built: its points, how far it reaches either side and where its edges are free
+    const deckOf = new Map();
     // ---- bridges, built as real ones are ----
     // The deck's edge is a concrete fascia with a kerb and a see-through steel railing (stone bridges: a stone
     // parapet). Under it, piers chosen by height: round columns under a crossbeam for a low deck, tall tapering wall
@@ -2125,6 +2173,21 @@ const City = {
         B.I.push(base, base + 1, base + 2, base + 1, base + 3, base + 2, base, base + 2, base + 1, base + 1, base + 2, base + 3);
       }
     };
+    // the stretches [first, last point] where a side's flags are set (f: true for all n points, or one flag a point)
+    const runsOf = (f, n) => {
+      if (f === true) return [[0, n - 1]];
+      const out = [];
+      for (let i = 0; i < n;) {
+        if (!f[i]) { i++; continue; }
+        let j = i;
+        while (j + 1 < n && f[j + 1]) j++;
+        if (j > i) out.push([i, j]);
+        i = j + 1;
+      }
+      return out;
+    };
+    // (true where they all are, false where none is, else the flags)
+    const flagsOf = (fl) => (fl.every(Boolean) ? true : fl.some(Boolean) ? fl : false);
     const cumOf = (pts) => { const c = [0]; for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z)); return c; };
     const along = (pts, cum, s) => {
       let i = 1; while (i < pts.length - 1 && cum[i] < s) i++;
@@ -2149,6 +2212,23 @@ const City = {
         RL.P.push(x, p.y + y2, z, x, p.y + y1, z); RL.U.push(u, 1, u, 0);
       });
       for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i; RL.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+    };
+    // a deck's edge along points ep at offset o (inw: which way the deck is, 1 to the right, -1 to the left): a
+    // fascia beam, a kerb on it and the railing (rails: where it has one, true for all of it or one flag a point); a
+    // stone bridge's, a parapet
+    const deckEdge = (ep, o, inw, top, stone, rails = true) => {
+      if (stone) { wall(ep, o, top - 1.45, top + 1.0, STONE); flatStrip(ep, Math.min(o, o + inw * 0.45), Math.max(o, o + inw * 0.45), top + 1.0, CAP); return; }
+      wall(ep, o, top - 1.45, top + 0.3, CONCRETE);
+      flatStrip(ep, Math.min(o, o + inw * 0.4), Math.max(o, o + inw * 0.4), top + 0.3, CAP);
+      wall(ep, o + inw * 0.4, top, top + 0.3, CAP);
+      for (const [r0, r1] of runsOf(rails, ep.length)) railing(r0 === 0 && r1 === ep.length - 1 ? ep : ep.slice(r0, r1 + 1), o + inw * 0.18, top + 0.3, top + 1.2);
+    };
+    // a flat triangle (points with heights), dy above them, facing up (or down)
+    const tri = (P3, dy, hex, down = false) => {
+      col.setHex(hex);
+      const base = B.P.length / 3, [a, b, c] = P3, up = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z) > 0;
+      for (const p of P3) push(p.x, p.y + dy, p.z);
+      B.I.push(base, base + (up !== down ? 1 : 2), base + (up !== down ? 2 : 1));
     };
     // where a pier can't stand: on a street, a railway or a tram track below
     const OB = this.obstacleIndex();
@@ -2207,7 +2287,8 @@ const City = {
     };
     // a bridge's structure under a deck of half-width `half` (its top `top` above the points): the slab, its
     // edges, the arch if it has one, and the piers. sides: which edges are free (not against another deck), lat:
-    // how far the structure reaches either side. opt: { kind: 'road' | 'tram' | 'rail', cls }
+    // how far the structure reaches either side. opt: { kind: 'road' | 'tram' | 'rail', cls, rails: where each free
+    // edge has its railing (as sides; all of it if not given) }
     const bridge = (pts, half, top, sides = [true, true], lat = [-half, half], opt = {}) => {
       const real = opt.real !== undefined ? opt.real : this.bridgeInfo(pts), K = real ? real.kind : 0, mat = real ? real.mat : '';
       const cum = cumOf(pts), L = cum[cum.length - 1];
@@ -2215,15 +2296,15 @@ const City = {
       const steelArch = !!(A && !A.masonry && /steel|iron|metal/.test(mat));
       const stone = !!(A && A.masonry), EDGE = stone ? STONE : CONCRETE;
       flatStrip(pts, lat[0], lat[1], top - 1.3, EDGE, true);
-      // the edges: a fascia beam, a kerb on it and the railing (a stone bridge: its parapet)
+      // the edges: a fascia beam, a kerb on it and the railing (a stone bridge: its parapet); a side is free (true),
+      // against another deck (false), or free only in stretches (one flag a point)
       for (const k of [0, 1]) {
         if (!sides[k]) continue;
-        const o = lat[k], inw = k ? -1 : 1;
-        if (stone) { wall(pts, o, top - 1.45, top + 1.0, STONE); flatStrip(pts, Math.min(o, o + inw * 0.45), Math.max(o, o + inw * 0.45), top + 1.0, CAP); continue; }
-        wall(pts, o, top - 1.45, top + 0.3, CONCRETE);
-        flatStrip(pts, Math.min(o, o + inw * 0.4), Math.max(o, o + inw * 0.4), top + 0.3, CAP);
-        wall(pts, o + inw * 0.4, top, top + 0.3, CAP);
-        railing(pts, o + inw * 0.18, top + 0.3, top + 1.2);
+        const rl = opt.rails ? opt.rails[k] : true;
+        for (const [r0, r1] of runsOf(sides[k], pts.length)) {
+          const all = r0 === 0 && r1 === pts.length - 1;
+          deckEdge(all ? pts : pts.slice(r0, r1 + 1), lat[k], k ? -1 : 1, top, stone, all || typeof rl === 'boolean' ? rl : rl.slice(r0, r1 + 1));
+        }
       }
       const wide = lat[1] - lat[0], mid = (lat[0] + lat[1]) / 2;
       if (A) {
@@ -2438,11 +2519,16 @@ const City = {
       }
       if (e.bridge) {
         const h = w + (hasPavement(e) ? 2.2 : 1), g0 = besideDeck(e, -1), g1 = besideDeck(e, 1), dp = dense(e);
-        B = RANKS[0]; bridge(dp, h, L + 0.15, [g0 === null, g1 === null], [-h - (g0 || 0) / 2, h + (g1 || 0) / 2], { kind: 'road', cls: e.cls });
+        const lat = [-h - (g0 || 0) / 2, h + (g1 || 0) / 2], free = [g0 === null && edgeFree(e, dp, lat[0]), g1 === null && edgeFree(e, dp, lat[1])];
+        deckOf.set(e, { dp, lat, free });
+        B = RANKS[0]; bridge(dp, h, L + 0.15, free, lat, { kind: 'road', cls: e.cls });
         // the gap to the deck beside it, closed (half from each side)
         B = RANKS[rank(e.cls)];
         if (g0) flatStrip(dp, -h - g0 / 2 - 0.05, -h, L, PAVING);
         if (g1) flatStrip(dp, h, h + g1 / 2 + 0.05, L, PAVING);
+        // and the deck's top under the pavements (a path's: beside it), so it is closed wherever none is laid: by a
+        // street alongside, or round a junction
+        if (hasPavement(e) || ped) { flatStrip(dp, -h, -w, L - 0.04, PAVING); flatStrip(dp, w, h, L - 0.04, PAVING); }
       }
       // retaining walls only where the strip of a lower street runs under its edge (else the ground beside a street
       // is graded to it, see grade())
@@ -2452,6 +2538,70 @@ const City = {
         edgeWall(pts, -o, top, CONCRETE, ends); edgeWall(pts, o, top, CONCRETE, ends);
         B = was;
       }
+    }
+    // Where a narrower street runs on into a wider one, the wider one's end sticks out past the narrower's edges. Where
+    // that step is boxed in by another street beside it (as where a road forks, the two branches' edges converging on
+    // the step), and no pavement runs along the narrower one there, it widens to the wider one gradually, as a road
+    // does: a wedge of its surface from its edge a little way back to the wider one's corner
+    for (const [n, a0, a1] of mitred) {
+      const [N, W] = a0.w <= a1.w ? [a0, a1] : [a1, a0], dw = W.w - N.w;
+      if (dw < 0.25) continue;
+      const vN = miter.get(key(N.e, N.atA)), vW = miter.get(key(W.e, W.atA));
+      if (!vN || !vW) continue;
+      const lvl = (e, s) => (e.bridge ? e.poly.at(s).y : this.profY(e, s)), sN = N.atA ? 0 : N.e.len, sW = W.atA ? 0 : W.e.len;
+      // (as far back as 4 m for each metre it widens, short of the junction at the narrower one's other end)
+      const Lt = Math.min(4 * dw, N.e.len - (trim.get(key(N.e, !N.atA)) || 0) - 0.5);
+      if (Lt < 1) continue;
+      const q0 = N.e.poly.at(sN), qW = W.e.poly.at(sW), qt = N.e.poly.at(N.atA ? Lt : N.e.len - Lt);
+      for (const side of [-1, 1]) {
+        if (hasPavement(N.e)) {
+          const [fa] = paveStart(N.e, true, side), [fb] = paveStart(N.e, false, side);
+          const s0 = Math.min(fa, N.e.len / 2), s1 = Math.max(N.e.len - fb, N.e.len / 2);
+          if (s1 - s0 >= 1 && paveRuns(N.e, side, s0, s1).some(([r0, r1]) => (N.atA ? r0 < 1 : r1 > N.e.len - 1))) continue;
+        }
+        // (the narrower one's corner, the wider one's on the same side, and the narrower one's edge back along it)
+        const sW2 = side * Math.sign(vN[0] * vW[0] + vN[1] * vW[1] || 1);
+        const cN = { x: q0.x + vN[0] * side * N.w, z: q0.z + vN[1] * side * N.w, y: lvl(N.e, sN) };
+        const cW = { x: qW.x + vW[0] * sW2 * W.w, z: qW.z + vW[1] * sW2 * W.w, y: lvl(W.e, sW) };
+        const P = { x: qt.x - qt.dz * side * N.w, z: qt.z + qt.dx * side * N.w, y: lvl(N.e, N.atA ? Lt : N.e.len - Lt) };
+        // (boxed in: just outside the wedge's long side, another street, about as high)
+        const ox = cN.x - q0.x, oz = cN.z - q0.z, ol = Math.hypot(ox, oz) || 1, mx = (P.x + cW.x) / 2 + ox / ol, mz = (P.z + cW.z) / 2 + oz / ol;
+        const ne = this.nearestEdge(mx, mz, 12, (f) => f !== N.e && f !== W.e && road(f) && f.cls !== PED);
+        if (!ne || ne.d > ne.e.width / 2 + 0.5 || Math.abs(lvl(ne.e, ne.s) - cN.y) > 1.5) continue;
+        for (const c of [cN, cW, P]) c.y = Math.max(c.y, gy(c.x, c.z));
+        useTile(n.x, n.z); B = RANKS[rank(N.e.cls)];
+        tri([P, cN, cW], lift(), ASPHALT[N.e.cls] ?? ASPHALT[6]);
+      }
+    }
+    // where two street decks meet along the straight side of a junction out on a bridge, their edges part at the
+    // node (or one is narrower, its edge starting inside the other's): the edge carried across from where one's
+    // stops to where the other's starts, and the deck between them closed, top and underside
+    for (const c of deckJoins) {
+      let N = null;
+      const ends = [[c.a, 1], [c.b, -1]].map(([a, sd]) => {
+        const D = deckOf.get(a.e);
+        if (!D) return null;
+        // (the side the corner is on, in the deck's own terms, and the edge's nearest free point to the node)
+        const k = (a.atA ? sd > 0 : sd < 0) ? 1 : 0, f = D.free[k], m = D.dp.length, i0 = a.atA ? 0 : m - 1;
+        if (!f) return null;
+        N = N || D.dp[i0];
+        for (let d = 0; d < Math.min(6, m); d++) {
+          const i = a.atA ? d : m - 1 - d;
+          if (f !== true && !f[i]) continue;
+          const p = D.dp[i], [rx, rz] = norm(D.dp, i);
+          return { x: p.x + rx * D.lat[k], z: p.z + rz * D.lat[k], y: p.y };
+        }
+        return null;
+      });
+      if (!ends[0] || !ends[1]) continue;
+      const [A, Bp] = ends, gap = Math.hypot(Bp.x - A.x, Bp.z - A.z);
+      if (gap < 0.3 || gap > 12) continue;
+      useTile(N.x, N.z); B = RANKS[0];
+      const ep = [{ x: A.x, z: A.z, y: A.y }, { x: Bp.x, z: Bp.z, y: Bp.y }], [rx, rz] = norm(ep, 0);
+      deckEdge(ep, 0, (N.x - A.x) * rx + (N.z - A.z) * rz > 0 ? 1 : -1, lift() + 0.15, false);
+      tri([N, ep[0], ep[1]], lift() + 0.15 - 1.3, CONCRETE, true);
+      B = RANKS[rank(Math.min(c.a.e.cls, c.b.e.cls))];
+      tri([N, ep[0], ep[1]], lift() - 0.04, PAVING);
     }
     // real tram bridges get the same structure under their track
     B = RANKS[0];
@@ -2553,8 +2703,9 @@ const City = {
     for (const k of cornerPieces) {
       useTile(k.x, k.z); B = k.pave ? RANKS[0] : SH;
       col.setHex(k.pave ? PAVE : SHOULDER);
+      // (out on a deck: on the deck, at the streets' heights)
       const n = k.inner.length, base = B.P.length / 3, up = k.pave ? 0.3 : 0.12;
-      for (let i = 0; i < n; i++) for (const p of [k.inner[i], k.outer[i]]) push(p.x, gy(p.x, p.z) + up, p.z, 1);
+      for (let i = 0; i < n; i++) for (const p of [k.inner[i], k.outer[i]]) push(p.x, (k.air ? p.y : gy(p.x, p.z)) + up, p.z, k.air ? 0 : 1);
       for (let i = 0; i < n - 1; i++) {
         const q = base + 2 * i;
         for (const [u, v, t] of [[q, q + 1, q + 2], [q + 2, q + 1, q + 3]]) {
@@ -2564,9 +2715,9 @@ const City = {
         }
       }
       if (!k.pave) continue;
-      groundWall(k.inner, 0.13, 0.3); groundWall(k.outer, -0.15, 0.3);
-      if (!k.open[0]) groundWall([k.inner[0], k.outer[0]], -0.15, 0.3);
-      if (!k.open[1]) groundWall([k.inner[n - 1], k.outer[n - 1]], -0.15, 0.3);
+      groundWall(k.inner, 0.13, 0.3, k.air); groundWall(k.outer, -0.15, 0.3, k.air);
+      if (!k.open[0]) groundWall([k.inner[0], k.outer[0]], -0.15, 0.3, k.air);
+      if (!k.open[1]) groundWall([k.inner[n - 1], k.outer[n - 1]], -0.15, 0.3, k.air);
     }
     // the junction surfaces
     for (const j of junctions) {
