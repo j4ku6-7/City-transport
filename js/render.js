@@ -726,14 +726,14 @@ const Render = {
         for (const y of [0.6, 0.66, 0.72]) F(-0.46, 0.46, y, y + 0.025, 0x8a9096, 0.015);
         F(-1.14, 1.14, SKIRT, SKIRT + 0.22, DARK, 0.045);
       } else if (look === 'sorNS') {
-        F(-0.98, 0.98, 1.0, ROOFE - 0.02, GLASS, 0.01);                        // the windscreen
-        F(-0.98, 0.98, 0.94, 1.01, BLACK, 0.012);
-        both(rest, 'f', 0.8, 1.24, up(0.8, 1.05, 0.94, 0.6), ROOFE - 0.02, BLACK, 0.013);   // the black pillars round it
-        F(-1.2, 1.2, SKIRT + 0.07, up(0.8, 1.05, 0.94, 0.6), 0xdfe2e4, 0.011);  // the pale chin
-        both(rest, 'f', 0.74, 1.08, 0.42, 0.6, BLACK, 0.015);                // the lamps in it
-        both(rest, 'f', 0.79, 0.91, 0.46, 0.56, LAMP, 0.019);
-        both(rest, 'f', 0.94, 1.04, 0.46, 0.56, LAMP, 0.019);
-        F(-0.12, 0.12, 0.66, 0.74, 0x5a6068, 0.014);
+        F(-0.98, 0.98, 0.95, ROOFE - 0.02, GLASS, 0.01);                       // the windscreen
+        F(-0.98, 0.98, 0.9, 0.96, BLACK, 0.012);
+        both(rest, 'f', 0.8, 1.3, up(0.8, 1.2, 0.9, 0.7), ROOFE - 0.02, BLACK, 0.013);   // the black pillars curving round it
+        both(rest, 'f', 0.56, 1.28, SKIRT + 0.07, up(0.56, 1.2, 0.5, 0.71), 0xdfe2e4, 0.011);  // pale corners with the lamps
+        both(rest, 'f', 0.76, 1.08, 0.42, 0.6, BLACK, 0.015);
+        both(rest, 'f', 0.8, 0.92, 0.46, 0.56, LAMP, 0.019);
+        both(rest, 'f', 0.95, 1.04, 0.46, 0.56, LAMP, 0.019);
+        F(-0.14, 0.14, 0.62, 0.7, 0x2a2e33, 0.014);
         F(-0.8, 0.8, ROOFE - 0.38, ROOFE - 0.08, BLACK, 0.016);
         F(-0.62, 0.62, ROOFE - 0.34, ROOFE - 0.12, AMBER, 0.02);
         F(-1.14, 1.14, SKIRT, SKIRT + 0.07, BLACK, 0.02);
@@ -749,15 +749,15 @@ const Render = {
         rest.push(this.vcolor(new THREE.CylinderGeometry(0.09, 0.09, 0.03, 20).rotateZ(Math.PI / 2).translate(L / 2 + 0.03, 0.74, 0), 0x3a3f45));
         F(-1.12, 1.12, SKIRT, SKIRT + 0.1, BLACK, 0.02);
       } else if (look === 'urbino') {
-        F(-1.16, 1.16, 0.97, ROOFE - 0.02, GLASS, 0.01);                       // the windscreen down to the lamps' height
-        F(-1.1, 1.1, 0.92, 0.98, BLACK, 0.012);
+        F(-1.16, 1.16, 0.88, ROOFE - 0.02, GLASS, 0.01);                       // the windscreen down to the lamps' height
+        F(-1.1, 1.1, 0.83, 0.89, BLACK, 0.012);
         F(-0.88, 0.88, ROOFE - 0.38, ROOFE - 0.06, BLACK, 0.016);
         F(-0.66, 0.66, ROOFE - 0.34, ROOFE - 0.1, AMBER, 0.02);
         both(rest, 'f', 0.6, 1.12, 0.4, up(0.6, 1.0, 0.5, 0.66), BLACK, 0.013);   // small angled lamps low in the corners
         both(rest, 'f', 0.7, 0.86, 0.44, 0.52, LAMP, 0.017);
         both(rest, 'f', 0.9, 1.04, up(0.9, 1.04, 0.55, 0.59), up(0.9, 1.04, 0.59, 0.63), 0xf2f6ff, 0.017);
-        F(-0.15, 0.15, 0.72, 0.81, SILVER, 0.014);                           // the oval badge
-        F(-0.11, 0.11, 0.745, 0.785, 0x5a6068, 0.016);
+        F(-0.15, 0.15, 0.66, 0.75, SILVER, 0.014);                           // the oval badge
+        F(-0.11, 0.11, 0.685, 0.725, 0x5a6068, 0.016);
         F(-1.12, 1.12, SKIRT, SKIRT + 0.08, BLACK, 0.02);
       } else if (look === 'hess') {
         F(-1.18, 1.18, 0.76, H - 0.02, GLASS, 0.01);                          // a tram's glass front, framed in black
@@ -805,7 +805,9 @@ const Render = {
     // its own under its back half)
     const axles = n === 1 ? [L / 2 - 2.7, -L / 2 + 3.2] : front ? [L / 2 - 2.7, -L / 2 + 2.0] : rear ? [-L / 2 + 2.6] : [-L / 2 + 2.4];
     for (const x of axles) for (const z of [-1, 1]) {
-      box(rest, 1.3, 0.62, 0.04, x, SKIRT + 0.3, z * (hw + 0.005), BLACK);    // the arch round it
+      // the arch round it, cut out of the side (on a Hess a box over it)
+      if (look === 'hess') box(rest, 1.3, 0.62, 0.04, x, SKIRT + 0.3, z * (hw + 0.005), BLACK);
+      else rest.push(this.vcolor(new THREE.CircleGeometry(0.6, 16, 0, Math.PI).rotateY(z < 0 ? Math.PI : 0).translate(x, R, z * (hw + 0.006)), BLACK));
       rest.push(this.vcolor(new THREE.CylinderGeometry(R, R, 0.3, 14).rotateX(Math.PI / 2).translate(x, R, z * (hw - 0.13)), TYRE));
       rest.push(this.vcolor(new THREE.CylinderGeometry(0.24, 0.24, 0.31, 10).rotateX(Math.PI / 2).translate(x, R, z * (hw - 0.13)), HUB));
     }
@@ -818,7 +820,7 @@ const Render = {
     doors.forEach((x0, j) => {
       const x = front && j === 0 ? Math.min(x0, L / 2 - sm - 0.72) : x0;
       box(rest, 1.36, top - SKIRT, 0.03, x, (SKIRT + top) / 2, hw + 0.01, P.frame);
-      box(rest, 1.22, top - SKIRT - 0.14, 0.04, x, (SKIRT + top) / 2 - 0.02, hw + 0.02, 0x3d4d5c);
+      box(rest, 1.22, top - SKIRT - 0.14, 0.04, x, (SKIRT + top) / 2 - 0.02, hw + 0.02, look === 'hess' ? 0x3d4d5c : 0x2a3540);
       box(rest, 0.05, top - SKIRT - 0.14, 0.05, x, (SKIRT + top) / 2 - 0.02, hw + 0.03, P.frame);
     });
     // what's on the roof, each in a fairing with its edges cut back: air conditioning; the batteries (an electric
