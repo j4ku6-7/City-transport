@@ -592,13 +592,17 @@ const Render = {
   // the low-floor bodies of today, each as its maker shapes it (T.look): belt, eave: the side windows' sill and top;
   // H: the roof; rf, rb: how round the front and back corners are; bow: how far the middle of the front stands out
   // ahead of its corners; frame: the doors' frames
-  //   sorNB: SOR's NB City (and Škoda's trolleybuses in its body): the windscreen down low, the destination in a
-  //     black box over it, square lamps in the corners and the grille between
+  //   sorNB: SOR's NB City (and Škoda's trolleybuses in its body): a flat upright front, the windscreen only its
+  //     upper half, the face under it in the paint, a dark band with the badge across it, the lamps low in the
+  //     corners
   //   sorBN: SOR's BN midibus: an upright front, the windscreen over twin lamps and a grille, a deep bumper
-  //   sorNS: SOR's NS: the glass down to a point in the middle of the front, an LED line along its edge
-  //   citaro: the Citaro C2: the windscreen up into the roof, the face under it in the paint, the lamps swept up
-  //     into the corners, the star between
-  //   urbino: the fourth Urbino: all glass up to the roof, a black smile across under it with the lamps in its ends
+  //   sorNS: SOR's NS: thick black pillars curving round the corners of the windscreen down to the lamps, a pale
+  //     chin between them
+  //   citaro: the Citaro C2: the windscreen dipping in the middle over a tall face in the paint, the star on it,
+  //     big lamps in the rounded corners
+  //   urbino: the fourth Urbino: the windscreen down to the lamps' height, the face in the paint with the oval badge,
+  //     small angled lamps low in the corners; at the back the upper half black and the window band sweeping up
+  //     into the roof at the end of each side
   //   hess: the Swisstrolley and the lighTram: a tram's rounded glass front and a faired roof the whole length
   BUS_LOOKS: {
     sorNB: { belt: 1.1, eave: 2.46, H: 2.98, rf: 0.26, rb: 0.2, bow: 0.05, frame: 0x8a9199 },
@@ -699,19 +703,19 @@ const Render = {
         box(rest, 0.07, 0.42, 0.2, L / 2 - sm + 0.42, ROOFE - 0.5, z * (hw + 0.26), DARK);
       }
       if (look === 'sorNB') {
-        F(-1.16, 1.16, 0.84, EAVE, GLASS, 0.01);                              // the windscreen, wrapping round
-        F(-0.99, 0.99, 0.78, 0.86, BLACK, 0.012);
-        F(-1.1, 1.1, EAVE + 0.01, ROOFE - 0.02, BLACK, 0.01);                 // the destination in its black box
-        F(-0.66, 0.66, EAVE + 0.06, ROOFE - 0.08, AMBER, 0.016);
-        both(rest, 'f', 0.6, 1.08, 0.42, 0.68, BLACK, 0.012);                // the lamps in the corners
-        both(rest, 'f', 0.66, 0.86, 0.48, 0.62, LAMP, 0.016);
-        both(rest, 'f', 0.9, 1.04, 0.48, 0.62, AMBER, 0.016);
-        F(-0.42, 0.42, 0.48, 0.64, 0x3a3e42, 0.012);                          // the grille, the badge over it
-        for (const y of [0.52, 0.57]) F(-0.38, 0.38, y, y + 0.02, 0x6a7076, 0.014);
-        F(-0.14, 0.14, 0.68, 0.74, SILVER, 0.014);
-        F(-1.12, 1.12, SKIRT, SKIRT + 0.2, DARK, 0.04);                       // bumper
+        F(-1.14, 1.14, 1.22, ROOFE - 0.02, GLASS, 0.01);                       // the windscreen, the upper half
+        F(-1.08, 1.08, 1.15, 1.23, BLACK, 0.012);
+        F(-0.98, 0.98, ROOFE - 0.36, ROOFE - 0.05, BLACK, 0.014);            // the destination behind its top
+        F(-0.7, 0.7, ROOFE - 0.32, ROOFE - 0.09, AMBER, 0.018);
+        F(-0.46, 0.46, 0.86, 1.02, BLACK, 0.012);                             // the band with the badge
+        F(-0.08, 0.08, 0.9, 0.98, SILVER, 0.016);
+        both(rest, 'f', 0.6, 1.07, 0.5, 0.7, BLACK, 0.012);                  // the lamps low in the corners
+        both(rest, 'f', 0.66, 0.9, 0.55, 0.66, LAMP, 0.016);
+        both(rest, 'f', 0.93, 1.04, 0.55, 0.66, AMBER, 0.016);
+        both(rest, 'f', 0.7, 0.84, 0.4, 0.45, LAMP, 0.016);
+        F(-1.12, 1.12, SKIRT, SKIRT + 0.07, BLACK, 0.02);
       } else if (look === 'sorBN') {
-        F(-1.0, 1.0, 0.95, EAVE - 0.02, GLASS, 0.01);
+        F(-1.0, 1.0, 1.02, EAVE - 0.02, GLASS, 0.01);
         both(rest, 'f', 0.99, 1.16, BELT, EAVE - 0.02, GLASS, 0.01);
         F(-1.12, 1.12, EAVE + 0.02, ROOFE - 0.04, BLACK, 0.012);
         F(-0.7, 0.7, EAVE + 0.07, ROOFE - 0.09, AMBER, 0.016);
@@ -720,38 +724,41 @@ const Render = {
         both(rest, 'f', 0.84, 0.97, 0.59, 0.73, LAMP, 0.016);
         F(-0.5, 0.5, 0.56, 0.78, 0x3a3e42, 0.012);
         for (const y of [0.6, 0.66, 0.72]) F(-0.46, 0.46, y, y + 0.025, 0x8a9096, 0.015);
-        F(-1.14, 1.14, SKIRT, SKIRT + 0.26, DARK, 0.045);
+        F(-1.14, 1.14, SKIRT, SKIRT + 0.22, DARK, 0.045);
       } else if (look === 'sorNS') {
-        const edge = (q) => 0.66 + 0.4 * Math.min(1, Math.abs(q));
-        F(-1.16, 1.16, edge, ROOFE - 0.02, GLASS, 0.01);                       // the glass down to a point
-        F(-1.02, 1.02, (q) => edge(q) - 0.05, edge, 0xf2f6ff, 0.013);         // the LED line along its edge
-        both(rest, 'f', 0.7, 1.06, 0.46, 0.6, BLACK, 0.012);
-        both(rest, 'f', 0.76, 1.0, 0.5, 0.56, LAMP, 0.016);
-        F(-0.82, 0.82, ROOFE - 0.38, ROOFE - 0.08, BLACK, 0.016);
+        F(-0.98, 0.98, 1.0, ROOFE - 0.02, GLASS, 0.01);                        // the windscreen
+        F(-0.98, 0.98, 0.94, 1.01, BLACK, 0.012);
+        both(rest, 'f', 0.8, 1.24, up(0.8, 1.05, 0.94, 0.6), ROOFE - 0.02, BLACK, 0.013);   // the black pillars round it
+        F(-1.2, 1.2, SKIRT + 0.07, up(0.8, 1.05, 0.94, 0.6), 0xdfe2e4, 0.011);  // the pale chin
+        both(rest, 'f', 0.74, 1.08, 0.42, 0.6, BLACK, 0.015);                // the lamps in it
+        both(rest, 'f', 0.79, 0.91, 0.46, 0.56, LAMP, 0.019);
+        both(rest, 'f', 0.94, 1.04, 0.46, 0.56, LAMP, 0.019);
+        F(-0.12, 0.12, 0.66, 0.74, 0x5a6068, 0.014);
+        F(-0.8, 0.8, ROOFE - 0.38, ROOFE - 0.08, BLACK, 0.016);
         F(-0.62, 0.62, ROOFE - 0.34, ROOFE - 0.12, AMBER, 0.02);
-        F(-0.16, 0.16, 0.5, 0.56, SILVER, 0.014);
-        F(-1.12, 1.12, SKIRT, SKIRT + 0.16, BLACK, 0.035);
+        F(-1.14, 1.14, SKIRT, SKIRT + 0.07, BLACK, 0.02);
       } else if (look === 'citaro') {
-        F(-1.16, 1.16, (q) => 0.98 + 0.1 * q * q, ROOFE - 0.03, GLASS, 0.01); // up into the roof, the display behind
-        F(-0.85, 0.85, ROOFE - 0.38, ROOFE - 0.08, BLACK, 0.016);
-        F(-0.62, 0.62, ROOFE - 0.34, ROOFE - 0.12, AMBER, 0.02);
-        both(rest, 'f', 0.5, 1.12, 0.58, up(0.5, 1.05, 0.72, 0.92), BLACK, 0.013);   // the lamps, swept up the corners
-        both(rest, 'f', 0.6, 0.86, 0.62, up(0.6, 0.86, 0.72, 0.8), LAMP, 0.017);
-        both(rest, 'f', 0.92, 1.08, up(0.92, 1.08, 0.72, 0.8), up(0.92, 1.08, 0.8, 0.88), AMBER, 0.017);
-        F(-0.4, 0.4, 0.6, 0.68, BLACK, 0.013);                                // the grille, the star over it
-        rest.push(this.vcolor(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 18).rotateZ(Math.PI / 2).translate(L / 2 + 0.02, 0.83, 0), SILVER));
-        rest.push(this.vcolor(new THREE.CylinderGeometry(0.075, 0.075, 0.03, 18).rotateZ(Math.PI / 2).translate(L / 2 + 0.03, 0.83, 0), 0x5a6068));
-        F(-1.12, 1.12, SKIRT, SKIRT + 0.24, DARK, 0.035);
-        F(-0.8, 0.8, SKIRT + 0.1, SKIRT + 0.14, 0x9aa0a6, 0.04);
+        F(-1.14, 1.14, (q) => 1.0 + 0.16 * q * q, ROOFE - 0.03, GLASS, 0.01); // dipping in the middle, up into the roof
+        F(-1.1, 1.1, (q) => 0.93 + 0.16 * q * q, (q) => 1.01 + 0.16 * q * q, BLACK, 0.012);
+        F(-0.9, 0.9, ROOFE - 0.4, ROOFE - 0.05, BLACK, 0.016);                // the display in a black band at the top
+        F(-0.68, 0.68, ROOFE - 0.35, ROOFE - 0.1, AMBER, 0.02);
+        both(rest, 'f', 0.62, 1.1, up(0.62, 1.05, 0.52, 0.6), up(0.62, 1.05, 0.74, 0.9), 0x3a3f45, 0.013);  // big lamps in the corners
+        both(rest, 'f', 0.68, 0.88, 0.58, 0.7, LAMP, 0.017);
+        both(rest, 'f', 0.91, 1.04, up(0.91, 1.04, 0.62, 0.68), up(0.91, 1.04, 0.74, 0.84), 0xe8ecef, 0.017);
+        rest.push(this.vcolor(new THREE.CylinderGeometry(0.12, 0.12, 0.03, 20).rotateZ(Math.PI / 2).translate(L / 2 + 0.02, 0.74, 0), SILVER));
+        rest.push(this.vcolor(new THREE.CylinderGeometry(0.09, 0.09, 0.03, 20).rotateZ(Math.PI / 2).translate(L / 2 + 0.03, 0.74, 0), 0x3a3f45));
+        F(-1.12, 1.12, SKIRT, SKIRT + 0.1, BLACK, 0.02);
       } else if (look === 'urbino') {
-        F(-1.16, 1.16, 0.98, ROOFE - 0.02, GLASS, 0.01);                       // all glass up to the roof
-        F(-1.16, 1.16, (q) => 0.5 + 0.34 * q * q, 0.99, BLACK, 0.01);         // the black smile under it
-        both(rest, 'f', 0.62, 0.95, up(0.62, 0.95, 0.76, 0.82), up(0.62, 0.95, 0.88, 0.94), LAMP, 0.014);
-        both(rest, 'f', 0.48, 1.02, 0.95, 0.975, 0xf2f6ff, 0.014);            // (the daytime lights over them)
-        F(-0.82, 0.82, ROOFE - 0.38, ROOFE - 0.08, BLACK, 0.016);
-        F(-0.62, 0.62, ROOFE - 0.34, ROOFE - 0.12, AMBER, 0.02);
-        F(-0.18, 0.18, 0.62, 0.67, SILVER, 0.014);
-        F(-1.12, 1.12, SKIRT, SKIRT + 0.13, BLACK, 0.03);
+        F(-1.16, 1.16, 0.97, ROOFE - 0.02, GLASS, 0.01);                       // the windscreen down to the lamps' height
+        F(-1.1, 1.1, 0.92, 0.98, BLACK, 0.012);
+        F(-0.88, 0.88, ROOFE - 0.38, ROOFE - 0.06, BLACK, 0.016);
+        F(-0.66, 0.66, ROOFE - 0.34, ROOFE - 0.1, AMBER, 0.02);
+        both(rest, 'f', 0.6, 1.12, 0.4, up(0.6, 1.0, 0.5, 0.66), BLACK, 0.013);   // small angled lamps low in the corners
+        both(rest, 'f', 0.7, 0.86, 0.44, 0.52, LAMP, 0.017);
+        both(rest, 'f', 0.9, 1.04, up(0.9, 1.04, 0.55, 0.59), up(0.9, 1.04, 0.59, 0.63), 0xf2f6ff, 0.017);
+        F(-0.15, 0.15, 0.72, 0.81, SILVER, 0.014);                           // the oval badge
+        F(-0.11, 0.11, 0.745, 0.785, 0x5a6068, 0.016);
+        F(-1.12, 1.12, SKIRT, SKIRT + 0.08, BLACK, 0.02);
       } else if (look === 'hess') {
         F(-1.18, 1.18, 0.76, H - 0.02, GLASS, 0.01);                          // a tram's glass front, framed in black
         F(-1.18, 1.18, 0.7, 0.77, BLACK, 0.01);
@@ -764,14 +771,31 @@ const Render = {
         F(-1.12, 1.12, SKIRT, SKIRT + 0.1, BLACK, 0.02);
       }
     } else box(paint, 0.04, H - SKIRT - 0.3, W - 0.1, L / 2 + 0.01, (SKIRT + H) / 2, 0);
+    if (rear && look === 'urbino') {
+      // (an Urbino's window band sweeping up into the roof at the end of each side)
+      const x0 = -L / 2 + P.rb + 0.02, x1 = -L / 2 + 2.6;
+      for (const sd of [-1, 1]) {
+        const z = sd * (hw + 0.004), pos = [x1, EAVE, z, x0, EAVE, z, x0, ROOFE + 0.02, z];
+        if (sd > 0) pos.splice(0, 6, x0, EAVE, z, x1, EAVE, z);
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, sd, 0, 0, sd, 0, 0, sd], 3));
+        rest.push(this.vcolor(g, BLACK));
+      }
+    }
     if (rear) {
       // the back: the window band shut in the paint, a window in it (on the right of an engine's tower; a blind
       // panel on a battery bus), the tail lights up the corners, the engine's grille, the bumper, the line's number
       strip(paint, 'r', -1.3, 1.3, BELT - 0.01, EAVE + 0.01, undefined, 0.006);
-      if (look === 'urbino' || look === 'sorNS') B2(-0.98, 0.98, 0.95, EAVE - 0.02, BLACK, 0.012);
+      if (look === 'urbino') {
+        B2(-1.3, 1.3, 1.5, ROOFE - 0.02, BLACK, 0.012);
+        for (const q of [0.5, 0.6, 0.7]) both(rest, 'r', q, q + 0.07, 0.44, 0.52, q < 0.6 ? LAMP : RED, 0.018);
+        B2(-0.8, 0.8, 0.41, 0.55, BLACK, 0.014);
+      } else if (look === 'sorNS') B2(-0.98, 0.98, 0.95, EAVE - 0.02, BLACK, 0.012);
       else if (tower) B2(0.06, 0.9, 1.6, EAVE - 0.06, GLASS, 0.012);
       else B2(-0.86, 0.86, look === 'hess' ? 1.2 : 1.35, EAVE - 0.06, T.electric ? 0x2a3440 : GLASS, 0.012);
-      both(rest, 'r', 0.86, 1.14, 0.72, look === 'urbino' ? 1.95 : 1.6, RED, 0.016);
+      if (look === 'urbino') both(rest, 'r', 0.88, 1.14, 0.44, 1.45, RED, 0.016);
+      else both(rest, 'r', 0.86, 1.14, 0.72, 1.6, RED, 0.016);
       if (diesel) B2(-0.6, 0.6, 0.58, 1.22, DARK, 0.012);
       B2(-1.1, 1.1, SKIRT, SKIRT + 0.22, DARK, 0.032);
       B2(tower ? 0.25 : -0.3, tower ? 0.75 : 0.3, EAVE - 0.3, EAVE - 0.12, AMBER, 0.018);
