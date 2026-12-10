@@ -1074,7 +1074,7 @@ const Render = {
           }
         }
         g.add(s);
-        g.userData.sections.push({ obj: s, off: at + G.L / 2 });
+        g.userData.sections.push({ obj: s, off: at + G.L / 2, L: G.L, gap });
         at += G.L + gap;
       }
       return g;
@@ -1096,7 +1096,7 @@ const Render = {
         }
       }
       g.add(s);
-      g.userData.sections.push({ obj: s, off: at + G.L / 2 });
+      g.userData.sections.push({ obj: s, off: at + G.L / 2, L: G.L, gap });
       at += G.L + gap;
     }
     return g;
@@ -1117,16 +1117,32 @@ const Render = {
       if (v.state === 'parked' || !l.dirs) { if (m) m.visible = false; continue; }
       if (!m) { m = this.vehicleMesh(v); this.vehMeshes.set(v, m); this.vehGroup.add(m); }
       m.visible = true;
-      const d = l.dirs[v.dir], P = d.poly;
-      for (const sec of m.userData.sections) {
-        const s = v.s - sec.off;
-        // before the start of the path (just pulled out of the terminus): extend straight back
-        P.at(Math.max(0, s), tmp);
-        if (s < 0) { tmp.x += tmp.dx * s; tmp.z += tmp.dz * s; }
-        P.at(Math.max(0, s - 3), tmp2); const yb = tmp2.y; P.at(Math.max(0, s + 3), tmp2); const yf = tmp2.y;
-        sec.obj.position.set(tmp.x, tmp.y, tmp.z);
-        sec.obj.rotation.set(0, Math.atan2(-tmp.dz, tmp.dx), Math.atan2(yf - yb, 6));
-      }
+      const d = l.dirs[v.dir], P = d.poly, tram = l.mode === 'tram';
+      // (a point of the path; before its start, just pulled out of the terminus, or past its end, on straight)
+      const on = (s, out) => {
+        P.at(s, out);
+        if (s < 0) { out.x += out.dx * s; out.z += out.dz * s; } else if (s > P.len) { out.x += out.dx * (s - P.len); out.z += out.dz * (s - P.len); }
+        return out;
+      };
+      // each section hung on the one in front, as a trailer is: the first steered by its front wheels along the
+      // path, each one after drawn by the joint at its front end; each turned to point from its own rear wheels on
+      // the path to the front, so that in a turn the sections swing in and the bellows bend
+      let jx = 0, jz = 0;
+      m.userData.sections.forEach((sec, i) => {
+        const s = v.s - sec.off, L = sec.L || 10, half = L / 2 + (sec.gap || 0) / 2;
+        const fo = i === 0 ? L / 2 - (tram ? 1.6 : 2.6) : half, ro = tram ? L / 2 - Math.min(1.6, L * 0.3) : L / 2 - Math.min(3, L * 0.3);
+        if (i === 0) { on(s + fo, tmp); jx = tmp.x; jz = tmp.z; }
+        on(s - ro, tmp2);
+        let ux = jx - tmp2.x, uz = jz - tmp2.z;
+        const n = Math.hypot(ux, uz);
+        if (n < 0.5) { on(s, tmp2); ux = tmp2.dx; uz = tmp2.dz; } else { ux /= n; uz /= n; }
+        const cx = jx - ux * fo, cz = jz - uz * fo;
+        on(s, tmp); const y = tmp.y;
+        on(s - 3, tmp2); const yb = tmp2.y; on(s + 3, tmp2); const yf = tmp2.y;
+        sec.obj.position.set(cx, y, cz);
+        sec.obj.rotation.set(0, Math.atan2(-uz, ux), Math.atan2(yf - yb, 6));
+        jx = cx - ux * half; jz = cz - uz * half;
+      });
       // hidden in tunnels
       const sp = d.spans[v.span || 0];
       m.visible = !(sp && sp.e.tunnel);

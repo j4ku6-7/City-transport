@@ -309,17 +309,36 @@ const Net = {
         off[i].x = x / (2 * r + 1); off[i].z = z / (2 * r + 1);
       }
     }
-    const poly = new Polyline(off);
-    // the offset path is a little longer or shorter on bends: map distances across
-    const k = center.len ? poly.len / center.len : 1;
-    let map = (v) => v * k;
-    if (mode === 'tram' && cs.length === poly.cum.length) map = (v) => {
-      if (v <= cs[0]) return 0;
-      let lo = 0, hi = cs.length - 1;
-      if (v >= cs[hi]) return poly.len;
-      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cs[m] <= v) lo = m; else hi = m; }
-      return lerp(poly.cum[lo], poly.cum[hi], (v - cs[lo]) / ((cs[hi] - cs[lo]) || 1));
+    let poly = new Polyline(off);
+    // the offset path is a little longer or shorter on bends: map distances across, point by point
+    const across = (from, to) => (v) => {
+      if (v <= from[0]) return to[0];
+      let lo = 0, hi = from.length - 1;
+      if (v >= from[hi]) return to[hi];
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (from[m] <= v) lo = m; else hi = m; }
+      return lerp(to[lo], to[hi], (v - from[lo]) / ((from[hi] - from[lo]) || 1));
     };
+    const k = center.len ? poly.len / center.len : 1;
+    let map = cs.length === poly.cum.length ? across(cs, poly.cum) : (v) => v * k;
+    // buses and trolleybuses: the corners where one street meets the next rounded off, so that they sweep round a
+    // junction as a real one does rather than turning on the spot (the path taken every 1.5 m and evened out over
+    // ±4.5 m, three times over; straight stretches stay as they are)
+    if (mode !== 'tram' && poly.len > 3) {
+      const n = Math.ceil(poly.len / 1.5), q = {}, at = [], pts2 = [];
+      for (let j = 0; j <= n; j++) { at.push(poly.len * j / n); poly.at(at[j], q); pts2.push({ x: q.x, y: q.y, z: q.z }); }
+      for (let it = 0; it < 3; it++) {
+        const src = pts2.map((p) => ({ x: p.x, z: p.z }));
+        for (let i = 1; i < pts2.length - 1; i++) {
+          const r = Math.min(3, i, pts2.length - 1 - i);
+          let x = 0, z = 0;
+          for (let j = i - r; j <= i + r; j++) { x += src[j].x; z += src[j].z; }
+          pts2[i].x = x / (2 * r + 1); pts2[i].z = z / (2 * r + 1);
+        }
+      }
+      const round = new Polyline(pts2), first = map, second = across(at, Array.from(round.cum));
+      map = (v) => second(first(v));
+      poly = round;
+    }
     for (const sp of spans) { sp.s0 = map(sp.s0); sp.s1 = map(sp.s1); }
     // traffic lights: where a stretch drives into a junction with lights (not where it ends at a stop short of it,
     // nor inside the junction, through its lights already); s is the stop line
