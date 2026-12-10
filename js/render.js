@@ -449,10 +449,12 @@ const Render = {
   // kerb side, wheels where the axles are. Two geometries a section (the paint, coloured by the line, and the rest,
   // coloured in itself), made once a model and shared. How the body looks (T.look):
   //   sor (the default): SOR's low-floor City and NS bodies, the glass down to the bumper
-  //   urbanway, urbino, hess: the newer faces, the glass up into the roof and a black mask round the lamps; the
-  //     Urbanway's engine in a tower at the back on the left, the Hess's roof faired over as a tram's
-  //   karosa, ikarus, tr14 (the old high-floor ones, T.high): the floor up three steps, so the windows higher; two
-  //     flat panes in front, the destination in a box over them; cream over the windows; folding doors
+  //   urbanway, urbino, citaro, hess: the newer faces, the glass up into the roof and a black mask round the lamps;
+  //     the Urbanway's and the Citaro's engine in a tower at the back on the left, the Hess's roof faired over as a
+  //     tram's
+  //   karosa, karosa9, ikarus, tr14 (the old high-floor ones, T.high): the floor up three steps, so the windows
+  //     higher; two flat panes in front (one on the B 941), the destination in a box over them; cream over the
+  //     windows; folding doors
   busGeo(key, T, i) {
     const k = key + ':' + i, cache = this._busGeo || (this._busGeo = new Map());
     if (cache.has(k)) return cache.get(k);
@@ -473,12 +475,15 @@ const Render = {
     box(rest, L - 0.3, 0.06, W - 0.1, 0, H + 0.03, 0, ROOF);
     box(rest, L - 0.4, 0.2, W - 0.3, 0, SKIRT - 0.1, 0, DARK);                 // (underneath, between the wheels)
     if (front && old) {
-      // two flat panes with a pillar between, the destination in a box over them; under them a black band with
-      // the lamps (round, two a side, on a Karosa; square on a 14Tr), or on an Ikarus a bumper the full width with
-      // the lamps over its corners and a bright grille between
+      // two flat panes with a pillar between (one big pane on the B 941), the destination in a box over them; under
+      // them a black band with the lamps (round, two a side, on a B 732; square on the others), or on an Ikarus a
+      // bumper the full width with the lamps over its corners and a bright grille between
       const y0 = BELT - 0.32, y1 = EAVE + 0.04;
-      for (const z of [-1, 1]) box(rest, 0.04, y1 - y0, hw - 0.17, L / 2 + 0.01, (y0 + y1) / 2, z * (hw / 2 + 0.03), GLASS);
-      box(paint, 0.03, y1 - BELT, 0.24, L / 2, (BELT + y1) / 2, 0);
+      if (look === 'karosa9') box(rest, 0.04, y1 - y0, W - 0.24, L / 2 + 0.01, (y0 + y1) / 2, 0, GLASS);
+      else {
+        for (const z of [-1, 1]) box(rest, 0.04, y1 - y0, hw - 0.17, L / 2 + 0.01, (y0 + y1) / 2, z * (hw / 2 + 0.03), GLASS);
+        box(paint, 0.03, y1 - BELT, 0.24, L / 2, (BELT + y1) / 2, 0);
+      }
       box(rest, 0.08, 0.3, W - 0.6, L / 2 + 0.04, EAVE + 0.2, 0, DARK);
       box(rest, 0.04, 0.2, W - 0.8, L / 2 + 0.09, EAVE + 0.2, 0, AMBER);
       if (look === 'ikarus') {
@@ -503,11 +508,17 @@ const Render = {
       // (the Urbanway's glass stopping under a band in the paint; the Hess's framed in black all round, as a tram's)
       const top = look === 'urbanway' ? EAVE + 0.2 : H - 0.06, bot = look === 'hess' ? 0.62 : 0.74;
       if (look === 'hess') box(rest, 0.03, top - bot + 0.12, W - 0.06, L / 2 + 0.005, (top + bot) / 2, 0, DARK);
+      else if (look === 'citaro') box(rest, 0.03, top - bot + 0.06, W - 0.12, L / 2 + 0.005, (top + bot) / 2, 0, DARK);
       box(rest, 0.04, top - bot, W - 0.2, L / 2 + 0.015, (top + bot) / 2, 0, GLASS);
       box(rest, 0.05, 0.3, W - 0.24, L / 2 + 0.03, top - 0.2, 0, DARK);
       box(rest, 0.05, 0.2, W - 0.6, L / 2 + 0.045, top - 0.2, 0, AMBER);
       box(rest, 0.05, bot - SKIRT, W - 0.04, L / 2 + 0.02, (SKIRT + bot) / 2, 0, DARK);
       for (const z of [-1, 1]) box(rest, 0.05, 0.1, 0.5, L / 2 + 0.05, bot - 0.2, z * (hw - 0.35), LAMP);
+      if (look === 'citaro') {
+        for (const z of [-1, 1]) box(rest, 0.05, 0.09, 0.3, L / 2 + 0.05, bot - 0.08, z * (hw - 0.2), LAMP);
+        rest.push(this.vcolor(new THREE.CylinderGeometry(0.1, 0.1, 0.03, 16).rotateZ(Math.PI / 2).translate(L / 2 + 0.05, bot - 0.24, 0), 0xc8ccd0));
+        box(rest, 0.03, 0.05, W - 0.5, L / 2 + 0.045, SKIRT + 0.12, 0, 0x9aa0a6);
+      }
       for (const z of [-1, 1]) {
         box(rest, 0.06, 0.06, 0.32, L / 2 - 0.05, 2.2, z * (hw + 0.14), DARK);
         box(rest, 0.08, 0.36, 0.06, L / 2 - 0.05, 2.0, z * (hw + 0.3), DARK);
@@ -531,9 +542,10 @@ const Render = {
       box(rest, 0.07, 0.18, W, -L / 2 - 0.03, SKIRT + 0.07, 0, DARK);
       box(rest, 0.05, 0.2, 0.8, -L / 2 - 0.02, EAVE + 0.2, 0, AMBER);
     } else if (rear) {
-      // the engine at the back: a small rear window high up, the grille, tail lights (an Urbanway's engine stands
-      // in a tower in the left corner: its rear window only on the right, the last side window on the left shut)
-      if (look === 'urbanway') {
+      // the engine at the back: a small rear window high up, the grille, tail lights (an Urbanway's or a Citaro's
+      // engine stands in a tower in the left corner: the rear window only on the right, the last side window on the
+      // left shut)
+      if (look === 'urbanway' || look === 'citaro') {
         box(rest, 0.04, 0.7, hw - 0.3, -L / 2 - 0.01, EAVE - 0.4, hw / 2, GLASS);
         box(paint, 1.4, EAVE - BELT - 0.02, 0.03, -L / 2 + 0.75, (BELT + EAVE) / 2, -hw - 0.005);
         box(paint, 0.03, EAVE - BELT - 0.02, hw - 0.05, -L / 2 - 0.005, (BELT + EAVE) / 2, -hw / 2 - 0.02);
@@ -607,59 +619,71 @@ const Render = {
   // a tram section, as the real ones are built: the panels under the windows in the line's colour, the window band
   // all round, the roof; a cab at the front (and at the back too of one driven from either end), its nose shaped
   // as the model's is; doors on the right (on both sides of one driven from either end), bogies where they are.
-  // How it looks (T.look):
-  //   tatra: the high-floor Tatra T3, its ends rounded, trimmed in cream, the bogies in sight under it
-  //   kt8: Tatra's articulated KT8D5, its ends angled, a cab at each, the middle on bogies shared with the ends
-  //   lowfloor (the default): a modern low-floor tram, a cab at each end, a black mask round the windscreen,
-  //     fairings on the roof; the short sections between the long ones hung from them, with no bogie
-  //   forcity: Škoda's 15T, a pointed nose, the glass down low, each section on its own bogie
   // Two geometries a section (paint and the rest, as a bus's), and top: the height the pantograph stands on.
+  // How each is built (T.look): high: a high floor, steps up at the doors and the bogies in sight under it, trimmed in
+  // cream; bidi: driven from either end; nose, tail (the back of one driven from the front only): the ends in plan;
+  // slope: how far the windscreen leans back, dome: the roof curving down to the ends; pillars: how far apart the
+  // side windows' pillars stand (a KT8D5's windows run together); disp, lamps: the destination's width, how far apart
+  // the lamps are; fair: the shortest section with a fairing on its roof (the low-floor ones); deep: the windscreen
+  // reaching below the side windows; visor: the roof's edge out over the windscreen; header: a black band across the
+  // top of the windscreen, the destination in it
+  TRAM_LOOKS: {
+    tatra: { high: true, W: 2.5, nose: 'round', tail: 'round', slope: 0.1, dome: 0.45, pillars: 1.15, disp: 1.1, lamps: 0.6 },        // Tatra T3
+    tatra6: { high: true, W: 2.44, H: 3.1, EAVE: 2.6, nose: 'trapez', tail: 'trapez', slope: 0.16, dome: 0.32, pillars: 1.25, disp: 1.2, lamps: 0.62 }, // T6A5
+    kt8: { high: true, W: 2.5, nose: 'chamfer', bidi: true, slope: 0.32, dome: 0.2, pillars: 0, disp: 1.4, lamps: 0.66, deep: 0.3 },  // KT8D5
+    lowfloor: { W: 2.46, nose: 'taper', bidi: true, BELT: 0.98, EAVE: 2.5, slope: 0.3, dome: 0.25, pillars: 1.7, disp: 1.3, lamps: 0.72, fair: 6 },
+    forcity: { W: 2.46, nose: 'vee', tail: 'taper', BELT: 0.86, EAVE: 2.62, slope: 0.55, dome: 0.3, pillars: 2.0, disp: 1.0, lamps: 0.66, fair: 6 }, // 15T
+    elektra: { W: 2.46, H: 3.4, nose: 'taper', tail: 'taper', BELT: 0.95, EAVE: 2.62, slope: 0.42, dome: 0.22, pillars: 1.8, disp: 1.2, lamps: 0.7, fair: 6, visor: 0.28 }, // 14T
+    combino: { W: 2.3, H: 3.4, nose: 'blunt', bidi: true, BELT: 0.9, EAVE: 2.55, slope: 0.14, dome: 0.12, pillars: 1.55, disp: 1.3, lamps: 0.62, fair: 3, header: true },
+    flexity: { W: 2.4, H: 3.35, nose: 'round', bidi: true, BELT: 0.95, EAVE: 2.55, slope: 0.5, dome: 0.35, pillars: 1.8, disp: 1.2, lamps: 0.6, fair: 4.5 },
+  },
   tramGeo(key, T, i) {
     const k = key + ':' + i, cache = this._tramGeo || (this._tramGeo = new Map());
     if (cache.has(k)) return cache.get(k);
-    const look = T.look || 'lowfloor', tatra = look === 'tatra' || look === 'kt8', n = T.sections;
+    const look = T.look || 'lowfloor', P = this.TRAM_LOOKS[look], high = !!P.high, n = T.sections;
     const secs = this.tramSecs(T), gap = this.tramGap(T), L = secs[i];
     // (a coupled pair: each car a whole tram, its cab in front)
-    const bidi = look === 'kt8' || look === 'lowfloor';
+    const bidi = !!P.bidi;
     const cabF = i === 0 || !!T.coupled, cabB = bidi && i === n - 1, tailB = !bidi && (i === n - 1 || !!T.coupled), endB = cabB || tailB;
-    const W = tatra ? 2.5 : 2.46, hw = W / 2;
-    const SK = tatra ? 0.5 : 0.16, BELT = tatra ? 1.42 : look === 'forcity' ? 0.86 : 0.98, EAVE = tatra ? 2.55 : look === 'forcity' ? 2.62 : 2.5, H = tatra ? 3.06 : 3.3;
+    const W = P.W, hw = W / 2;
+    const SK = high ? 0.5 : 0.16, BELT = P.BELT || 1.42, EAVE = P.EAVE || 2.55, H = P.H || (high ? 3.06 : 3.3);
     const GLASS = 0x1d2530, DARK = 0x2a2a2a, ROOF = 0xdcdcd6, CREAM = 0xefe6cf, AMBER = 0xffb02e, LAMP = 0xfff3c4, RED = 0xd8282b;
     // the ends in plan: [back from the end, part of the half width] from the side round to the middle
     const NOSE = {
       round: [[1.5, 1], [0.9, 0.94], [0.44, 0.82], [0.13, 0.68], [0, 0.56]],
       chamfer: [[0.6, 1], [0, 0.76]],
+      trapez: [[1.0, 1], [0.12, 0.72], [0, 0.68]],
+      blunt: [[0.55, 1], [0.12, 0.9], [0, 0.84]],
       taper: [[1.5, 1], [0.7, 0.9], [0.2, 0.74], [0, 0.62]],
       vee: [[2.1, 1], [1.15, 0.8], [0.45, 0.46], [0, 0.2]],
       flat: [[0, 1]],
     };
-    const nose = { tatra: 'round', kt8: 'chamfer', lowfloor: 'taper', forcity: 'vee' }[look];
-    const fe = NOSE[cabF ? nose : 'flat'], be = NOSE[cabB ? nose : tailB ? (look === 'tatra' ? 'round' : 'taper') : 'flat'];
+    const fe = NOSE[cabF ? P.nose : 'flat'], be = NOSE[cabB ? P.nose : tailB ? P.tail : 'flat'];
     // and in elevation: at each height, how far in from all round and how far back the ends are (the bottom of a
     // nose tucked in, the windscreen sloping back, the roof curving down to the ends and the sides)
-    const slope = { tatra: 0.1, kt8: 0.32, lowfloor: 0.3, forcity: 0.55 }[look], dome = { tatra: 0.45, kt8: 0.2, lowfloor: 0.25, forcity: 0.3 }[look];
+    const slope = P.slope, dome = P.dome;
     const LV = [[SK, 0, 0.12], [BELT, 0, 0], [EAVE, 0, slope], [H - 0.22, 0.02, slope + dome * 0.3], [H, 0.16, slope + dome]];
     const lv = (y) => {
       let j = 0; while (j < LV.length - 2 && y > LV[j + 1][0]) j++;
       const [y0, i0, p0] = LV[j], [y1, i1, p1] = LV[j + 1], f = Math.min(1, Math.max(0, (y - y0) / (y1 - y0)));
       return [i0 + (i1 - i0) * f, p0 + (p1 - p0) * f];
     };
-    const plan = (y, out) => { const [ins, p] = lv(y); return this.vplan(L, hw, fe, be, ins - out, cabF ? p : 0, endB ? p : 0); };
+    const plan = (y, out, fwd = 0) => { const [ins, p] = lv(y); return this.vplan(L, hw, fe, be, ins - out, cabF ? p - fwd : 0, endB ? p - fwd : 0); };
     // (a band of the body from y0 up to y1, out from its surface by out; cut where the elevation bends)
     const band = (to, y0, y1, hex, out = 0) => {
       const ys = [y0, ...LV.map((l) => l[0]).filter((y) => y > y0 + 1e-6 && y < y1 - 1e-6), y1];
       for (let j = 0; j + 1 < ys.length; j++) this.vloft(to, plan(ys[j], out), ys[j], plan(ys[j + 1], out), ys[j + 1], hex);
     };
-    // (the same over one end only: the nose, s = 1, or the back, s = -1)
-    const cap = (to, s, y0, y1, hex, out) => {
-      const m = 2 * fe.length, part = (y) => (s > 0 ? plan(y, out).slice(0, m) : plan(y, out).slice(m));
+    // (the same over one end only: the nose, s = 1, or the back, s = -1; fwd: further out at the very end)
+    const cap = (to, s, y0, y1, hex, out, fwd = 0) => {
+      const m = 2 * fe.length, part = (y) => (s > 0 ? plan(y, out, fwd).slice(0, m) : plan(y, out, fwd).slice(m));
       this.vloft(to, part(y0), y0, part(y1), y1, hex);
     };
     // (round an end at height y, from its right side across to its left: the outline of its nose, and laid along it
     // between z0 and z1, a strip hgt high, piece by piece as the nose turns: a display, a bumper, the lamps)
     const rim = (s, y) => {
-      const P = s > 0 ? fe : be, [ins, p] = lv(y), h = hw - ins, x = s * (L / 2 - ins - ((s > 0 ? cabF : endB) ? p : 0));
-      const pts = P.map(([d, f]) => [x - s * d, h * f]);
+      const E = s > 0 ? fe : be, [ins, p] = lv(y), h = hw - ins, x = s * (L / 2 - ins - ((s > 0 ? cabF : endB) ? p : 0));
+      const pts = E.map(([d, f]) => [x - s * d, h * f]);
       return [...pts, ...pts.slice().reverse().map(([px, pz]) => [px, -pz])];
     };
     const strip = (s, y, z0, z1, hgt, hex) => {
@@ -679,67 +703,78 @@ const Render = {
     };
     const paint = [], rest = [];
     const box = (to, sx, sy, sz, x, y, z, hex) => this.vbox(to, sx, sy, sz, x, y, z, hex);
-    // the body: the panels under the windows (a Tatra's with a cream stripe along their top), the window band, the
-    // band over it (cream on a Tatra), the roof
-    band(paint, SK, tatra ? BELT - 0.12 : BELT);
-    if (tatra) band(rest, BELT - 0.12, BELT, CREAM);
+    // the body: the panels under the windows (a high-floor one's with a cream stripe along their top), the window
+    // band, the band over it (cream on a high-floor one), the roof
+    band(paint, SK, high ? BELT - 0.12 : BELT);
+    if (high) band(rest, BELT - 0.12, BELT, CREAM);
     band(rest, BELT, EAVE, GLASS, -0.015);
-    band(tatra ? rest : paint, EAVE, H - 0.22, tatra ? CREAM : undefined);
+    band(high ? rest : paint, EAVE, H - 0.22, high ? CREAM : undefined);
     band(rest, H - 0.22, H, ROOF);
     // doors and bogies, section by section as the model's are laid out
     const lay = (j) => {
-      const Lj = secs[j], e0 = j === 0, e1 = j === n - 1;
-      if (look === 'tatra') return { doors: [Lj / 2 - 2.3, -0.3, -Lj / 2 + 2.25], bogies: [Lj / 2 - 4.2, -Lj / 2 + 4.2] };
-      if (look === 'kt8') return e0 ? { doors: [Lj / 2 - 1.85, -Lj / 2 + 1.3], bogies: [Lj / 2 - 3.9] } : e1 ? { doors: [-Lj / 2 + 1.85, Lj / 2 - 1.3], bogies: [-Lj / 2 + 3.9] }
-        : { doors: [0], bogies: [Lj / 2 + gap / 2, -Lj / 2 - gap / 2] };   // (the middle's bogies under the joints)
-      if (look === 'forcity') return e0 ? { doors: [Lj / 2 - 2.85, -Lj / 2 + 1.1], bogies: [-0.9] } : e1 ? { doors: [Lj / 2 - 1.1, -Lj / 2 + 2.0], bogies: [0.9] }
-        : { doors: [j < n / 2 ? 1.9 : -1.9], bogies: [j < n / 2 ? -0.7 : 0.7] };
+      const Lj = secs[j], e0 = j === 0, e1 = j === n - 1, s = e0 ? 1 : -1;
+      switch (look) {
+        case 'tatra': return { doors: [Lj / 2 - 2.3, -0.3, -Lj / 2 + 2.25], bogies: [Lj / 2 - 4.2, -Lj / 2 + 4.2] };
+        case 'tatra6': return { doors: [Lj / 2 - 2.0, -0.2, -Lj / 2 + 1.9], bogies: [Lj / 2 - 4.0, -Lj / 2 + 4.0] };
+        case 'kt8': return e0 ? { doors: [Lj / 2 - 1.85, -Lj / 2 + 1.3], bogies: [Lj / 2 - 3.9] } : e1 ? { doors: [-Lj / 2 + 1.85, Lj / 2 - 1.3], bogies: [-Lj / 2 + 3.9] }
+          : { doors: [0], bogies: [Lj / 2 + gap / 2, -Lj / 2 - gap / 2] };   // (the middle's bogies under the joints)
+        case 'forcity': return e0 ? { doors: [Lj / 2 - 2.85, -Lj / 2 + 1.1], bogies: [-0.9] } : e1 ? { doors: [Lj / 2 - 1.1, -Lj / 2 + 2.0], bogies: [0.9] }
+          : { doors: [j < n / 2 ? 1.9 : -1.9], bogies: [j < n / 2 ? -0.7 : 0.7] };
+        // (a 14T: the ends and the middle on bogies, the short sections between hung from them)
+        case 'elektra': return e0 ? { doors: [Lj / 2 - 2.75, -Lj / 2 + 1.0], bogies: [-0.9] } : e1 ? { doors: [Lj / 2 - 1.0, -Lj / 2 + 2.2], bogies: [0.9] }
+          : Lj >= 5 ? { doors: [], bogies: [0] } : { doors: [0], bogies: [] };
+        // (a Combino: the cab modules and the short ones between on bogies, the long ones hung between them)
+        case 'combino': return e0 || e1 ? { doors: [-1.2 * s], bogies: [s * (Lj / 2 - 2.0)] } : Lj < 5 ? { doors: [], bogies: [0] } : { doors: [Lj / 2 - 1.5, -Lj / 2 + 1.5], bogies: [] };
+        case 'flexity': return e0 || e1 ? { doors: [-1.4 * s], bogies: [s * (Lj / 2 - 1.5)] } : Lj >= 4.5 ? { doors: [], bogies: [0] } : { doors: [0], bogies: [] };
+      }
       if (n === 1) return { doors: [Lj / 2 - 2.3, 0, -Lj / 2 + 2.3], bogies: [Lj / 2 - 4, -Lj / 2 + 4] };
-      if (e0 || e1) { const s = e0 ? 1 : -1; return { doors: (n === 3 ? [0, -2.6] : [-1.6]).map((x) => x * s), bogies: [s * (Lj / 2 - 1.5)] }; }
+      if (e0 || e1) return { doors: (n === 3 ? [0, -2.6] : [-1.6]).map((x) => x * s), bogies: [s * (Lj / 2 - 1.5)] };
       return Lj >= 6 ? { doors: [Lj / 2 - 1.1, -Lj / 2 + 1.1], bogies: [0] } : { doors: n >= 5 ? [0] : [], bogies: [] };
     };
     const { doors, bogies } = lay(i);
     // pillars between the side windows, where the sides run straight (none where a door is)
-    const xa = -L / 2 + be[0][0] + 0.06, xb = L / 2 - fe[0][0] - 0.06, sp = { tatra: 1.15, kt8: 0, lowfloor: 1.7, forcity: 2.0 }[look];
+    const xa = -L / 2 + be[0][0] + 0.06, xb = L / 2 - fe[0][0] - 0.06, sp = P.pillars;
     if (sp) {
       const m = Math.max(1, Math.round((xb - xa) / sp));
       for (let j = 0; j <= m; j++) {
         const x = xa + (xb - xa) * j / m;
         if (doors.some((d) => Math.abs(d - x) < 0.75)) continue;
-        for (const z of [-1, 1]) box(tatra ? rest : paint, 0.12, EAVE - BELT, 0.03, x, (BELT + EAVE) / 2, z * (hw - 0.015), tatra ? CREAM : undefined);
+        for (const z of [-1, 1]) box(high ? rest : paint, 0.12, EAVE - BELT, 0.03, x, (BELT + EAVE) / 2, z * (hw - 0.015), high ? CREAM : undefined);
       }
     }
-    // the doors: on a Tatra folding ones of four leaves, up the steps from low down; on the others two leaves
+    // the doors: on a high-floor one folding ones of four leaves, up the steps from low down; on the others two leaves
     const door = (x, z) => {
-      const y0 = SK + 0.02, y1 = EAVE - (tatra ? 0.03 : 0.08), ym = (y0 + y1) / 2;
+      const y0 = SK + 0.02, y1 = EAVE - (high ? 0.03 : 0.08), ym = (y0 + y1) / 2;
       box(rest, 1.32, y1 - y0, 0.03, x, ym, z * (hw + 0.01), 0x8a9199);
       box(rest, 1.2, y1 - y0 - 0.1, 0.04, x, ym, z * (hw + 0.02), 0x4a5d6e);
-      for (const d of tatra ? [-0.3, 0, 0.3] : [0]) box(rest, 0.05, y1 - y0 - 0.1, 0.05, x + d, ym, z * (hw + 0.03), 0x8a9199);
+      for (const d of high ? [-0.3, 0, 0.3] : [0]) box(rest, 0.05, y1 - y0 - 0.1, 0.05, x + d, ym, z * (hw + 0.03), 0x8a9199);
     };
     for (const x of doors) door(x, 1);
     if (bidi) for (const x of lay(n - 1 - i).doors) door(-x, -1);
     // the bogies: two side frames outside the wheels, a bolster across, four wheels
     for (const bx of bogies) {
-      const r = tatra ? 0.33 : 0.3, y = tatra ? 0.46 : 0.36;
+      const r = high ? 0.33 : 0.3, y = high ? 0.46 : 0.36;
       for (const z of [-1, 1]) box(rest, 2.3, 0.26, 0.1, bx, y, z * 0.9, DARK);
       box(rest, 0.6, 0.22, 1.7, bx, y + 0.02, 0, DARK);
       for (const x of [-0.95, 0.95]) for (const z of [-1, 1]) rest.push(this.vcolor(new THREE.CylinderGeometry(r, r, 0.12, 12).rotateX(Math.PI / 2).translate(bx + x, r, z * 0.72), 0x3a3a3a));
     }
-    // (a Tatra's gear hangs under its floor between the bogies)
-    if (look === 'tatra') box(rest, 2 * (L / 2 - 4.2 - 1.3), 0.2, W - 0.6, 0, SK - 0.1, 0, DARK);
-    // a cab: its windscreen (a Tatra's reaching lower than the side windows; the others framed by a black mask), the
-    // destination over it, the lamps, the bumper and coupler. The back end of one driven from the front only: its
-    // window, the line's number, the tail lights
+    // (a single Tatra car's gear hangs under its floor between the bogies)
+    if (look === 'tatra' || look === 'tatra6') box(rest, 2 * (bogies[0] - 1.3), 0.2, W - 0.6, 0, SK - 0.1, 0, DARK);
+    // a cab: its windscreen (a high-floor one's reaching lower than the side windows; the others framed by a black
+    // mask), the destination over it, the lamps, the bumper and coupler. The back end of one driven from the front
+    // only: its window, the line's number, the tail lights
     const ends = (s, drive) => {
-      if (drive && look === 'kt8') cap(rest, s, BELT - 0.3, BELT, GLASS, 0.012);
-      if (drive && !tatra) cap(rest, s, SK + 0.28, BELT, DARK, 0.012);
-      const dy = tatra ? EAVE + 0.14 : EAVE - 0.2, dw = { tatra: 1.1, kt8: 1.4, lowfloor: 1.3, forcity: 1.0 }[look];
-      if (drive) strip(s, dy, dw / 2, -dw / 2, 0.24, AMBER);
+      if (drive && P.deep) cap(rest, s, BELT - P.deep, BELT, GLASS, 0.012);
+      if (drive && !high) cap(rest, s, SK + 0.28, BELT, DARK, 0.012);
+      if (drive && P.header) cap(rest, s, EAVE - 0.36, EAVE + 0.02, DARK, 0.012);
+      if (drive && P.visor) cap(paint, s, EAVE + 0.02, EAVE + 0.14, undefined, 0.012, P.visor);
+      const dy = high ? EAVE + 0.14 : EAVE - 0.2;
+      if (drive) strip(s, dy, P.disp / 2, -P.disp / 2, 0.24, AMBER);
       else strip(s, EAVE - 0.16, 0.3, -0.3, 0.2, AMBER);
-      const ly = tatra ? SK + 0.36 : SK + 0.5, lz = { tatra: 0.6, kt8: 0.66, lowfloor: 0.72, forcity: 0.66 }[look];
-      for (const z of [-lz, lz]) strip(s, ly, z + 0.14, z - 0.14, 0.12, drive ? LAMP : RED);
+      const ly = high ? SK + 0.36 : SK + 0.5;
+      for (const z of [-P.lamps, P.lamps]) strip(s, ly, z + 0.14, z - 0.14, 0.12, drive ? LAMP : RED);
       strip(s, SK + 0.08, hw, -hw, 0.16, DARK);
-      if (tatra) box(rest, 0.35, 0.14, 0.25, s * (L / 2 + 0.1), SK + 0.12, 0, DARK);
+      if (high) box(rest, 0.35, 0.14, 0.25, s * (L / 2 + 0.1), SK + 0.12, 0, DARK);
     };
     if (cabF) ends(1, true);
     if (endB) ends(-1, cabB);
@@ -749,9 +784,9 @@ const Render = {
     // on the roof: a Tatra's resistors and gear; the low-floor ones' fairings over what they carry up there; the
     // pantograph's base (on the middle section, or each car of a pair)
     let top = H;
-    if (look === 'tatra') box(rest, 1.8, 0.22, 1.1, -L / 2 + 3.6, H + 0.08, 0, 0x6b6f72);
+    if (look === 'tatra' || look === 'tatra6') box(rest, 1.8, 0.22, 1.1, -L / 2 + 3.6, H + 0.08, 0, 0x6b6f72);
     if (look === 'kt8' && (i === 0 || i === n - 1)) box(rest, 3.0, 0.3, 1.4, (i === 0 ? -1 : 1) * (L / 2 - 2.5), H + 0.12, 0, 0x8a8d90);
-    if (!tatra && L >= 6) {
+    if (P.fair && L >= P.fair) {
       const x1 = cabF ? L / 2 - fe[0][0] - slope - 0.4 : L / 2 - 0.4, x0 = endB ? -L / 2 + be[0][0] + slope + 0.4 : -L / 2 + 0.4;
       const w = hw - 0.22, c = 0.25, w2 = w - 0.08, t = 0.45;
       const oct = (a0, a1, ww) => [[a1, ww - c], [a1 - c, ww], [a0 + c, ww], [a0, ww - c], [a0, -ww + c], [a0 + c, -ww], [a1 - c, -ww], [a1, -ww + c]];
