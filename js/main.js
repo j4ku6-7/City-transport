@@ -356,6 +356,7 @@ const App = {
     Traffic.init(scene);
     Trains.build(scene);
     Myslava.init(scene, map);
+    Rooftop.init(scene, map);
     if (save) Game.restore(save);
     this.stopLabels = new Map();
 
