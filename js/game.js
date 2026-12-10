@@ -421,7 +421,8 @@ const Game = {
       }
     }
     if (!on && !off && !departing && line.mode !== 'tram') return 0;     // a bus with nobody to let off or pick up drives by
-    return 10 + (on + off) * 1.8 / T.doors + (T.coupled ? 4 : 0);
+    // (up steps at a high floor, each takes longer)
+    return 10 + (on + off) * 1.8 * (T.high ? 1.35 : 1) / T.doors + (T.coupled ? 4 : 0);
   },
 
   // everyone off this vehicle (end of the line, or the vehicle leaves service)

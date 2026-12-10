@@ -8,27 +8,47 @@ const MODES = {
   tram: { name: 'Tram', icon: '🚋', desc: 'Needs track and platforms. Big, comfortable, carries crowds; can\'t climb steep streets.' },
 };
 // cap = everyone, seated and standing. perKm = energy, perDay = upkeep; drivers are paid by the hour.
+// look: how the body is built (see Render.busGeo and Render.tramGeo); electric: a battery bus (no diesel to haul up
+// hills); high: a high floor, steps up at every door (slower to get on and off)
 const VEHICLES = {
-  // (the buses and trolleybuses are real models, as they run in Slovak and Czech towns: their length, doors and
-  // sections as built; secs = each section's length, the rest of len is the bellows between them)
+  // (real models, as they run in Slovak, Czech and Swiss towns: their length, doors and sections as built; secs = each
+  // section's length, the rest of len is the bellows or couplings between them)
   midi:  { mode: 'bus', name: 'SOR BN 9.5 midibus', cap: 45, len: 9.5, sections: 1, vmax: 50, acc: 1.1, cost: 35000, perKm: 0.55, perDay: 45, doors: 2, comfort: 0,
            desc: 'Small and cheap, 9.5 m long. Fine for quiet routes and narrow old-town streets.' },
+  karosa: { mode: 'bus', name: 'Karosa B 732', look: 'karosa', high: true, cap: 95, len: 11, sections: 1, vmax: 50, acc: 0.8, cost: 18000, perKm: 0.85, perDay: 70, doors: 3, comfort: -5,
+           desc: 'The boxy Czechoslovak classic from Vysoké Mýto, bought second-hand: very cheap, but thirsty, with steps up at every door and a rattle over the cobbles.' },
   solo:  { mode: 'bus', name: 'SOR NB 12 City', cap: 90, len: 12, sections: 1, vmax: 50, acc: 1.0, cost: 50000, perKm: 0.75, perDay: 60, doors: 3, comfort: 0,
            desc: 'The 12 m low-floor diesel workhorse, seen in towns all over Slovakia and Czechia.' },
+  urbanway: { mode: 'bus', name: 'Iveco Urbanway 12M', look: 'urbanway', cap: 95, len: 12, sections: 1, vmax: 50, acc: 1.05, cost: 56000, perKm: 0.7, perDay: 58, doors: 3, comfort: 2,
+           desc: 'Karosa\'s heir, still built in Vysoké Mýto: a 12 m low-floor diesel, a little roomier, thriftier and smoother than the SOR.' },
+  ebus:  { mode: 'bus', name: 'SOR NS 12 Electric', electric: true, cap: 80, len: 12, sections: 1, vmax: 50, acc: 1.2, cost: 90000, perKm: 0.25, perDay: 55, doors: 3, comfort: 4,
+           desc: '12 m battery bus: quiet and smooth, needs no wires. Dear to buy, cheap to run; the batteries on the roof take a little room inside.' },
+  ikarus: { mode: 'bus', name: 'Ikarus 280', look: 'ikarus', high: true, cap: 150, len: 16.5, sections: 2, secs: [9.9, 5.9], vmax: 50, acc: 0.7, cost: 28000, perKm: 1.15, perDay: 95, doors: 4, comfort: -6,
+           desc: 'The Hungarian articulated "accordion" that carried Slovak towns for decades: cheap second-hand and roomy, but slow to fill and empty up its steps.' },
   artic: { mode: 'bus', name: 'SOR NB 18 City', cap: 140, len: 18.75, sections: 2, secs: [11.1, 7.1], vmax: 50, acc: 0.9, cost: 75000, perKm: 1.0, perDay: 80, doors: 4, comfort: 0,
            desc: 'The 18.75 m articulated version, for busy routes: half again as many people, same one driver.' },
-  ebus:  { mode: 'bus', name: 'SOR NS 12 Electric', cap: 80, len: 12, sections: 1, vmax: 50, acc: 1.2, cost: 90000, perKm: 0.25, perDay: 55, doors: 3, comfort: 4,
-           desc: '12 m battery bus: quiet and smooth, needs no wires. Dear to buy, cheap to run; the batteries on the roof take a little room inside.' },
+  urbino18e: { mode: 'bus', name: 'Solaris Urbino 18 electric', look: 'urbino', electric: true, cap: 125, len: 18, sections: 2, secs: [10.8, 6.6], vmax: 50, acc: 1.15, cost: 140000, perKm: 0.35, perDay: 75, doors: 4, comfort: 4,
+           desc: 'An 18 m articulated battery bus: carries crowds quietly with no wires overhead. Costly to buy, cheap to run.' },
+  tr14:  { mode: 'trolley', name: 'Škoda 14Tr', look: 'tr14', high: true, cap: 95, len: 11.3, sections: 1, vmax: 50, acc: 1.1, cost: 30000, perKm: 0.35, perDay: 60, doors: 3, comfort: -4,
+           desc: 'The classic Czechoslovak trolleybus, bought second-hand: cheap and tough, with steps at the doors and a hum you hear coming.' },
   tb12:  { mode: 'trolley', name: 'Škoda 30Tr SOR', cap: 90, len: 12, sections: 1, vmax: 50, acc: 1.3, cost: 80000, perKm: 0.3, perDay: 50, doors: 3, comfort: 4,
            desc: '12 m trolleybus, Škoda\'s electrics in a SOR body: quick away from stops and up hills.' },
   tb18:  { mode: 'trolley', name: 'Škoda 31Tr SOR', cap: 140, len: 18.75, sections: 2, secs: [11.1, 7.1], vmax: 50, acc: 1.2, cost: 110000, perKm: 0.4, perDay: 65, doors: 4, comfort: 4,
            desc: 'The 18.75 m articulated one, for the busiest wired routes.' },
-  tram2: { mode: 'tram', name: 'Classic tram pair 2 × 15 m', cap: 220, len: 31, sections: 2, vmax: 55, acc: 0.9, cost: 140000, perKm: 0.9, perDay: 130, doors: 6, comfort: -6, coupled: true,
-           desc: 'Two coupled high-floor trams, bought second-hand: cheap and roomy, but rattly, with steps to climb.' },
-  tram3: { mode: 'tram', name: 'Low-floor tram 20 m', cap: 140, len: 20, sections: 3, vmax: 60, acc: 1.2, cost: 200000, perKm: 0.5, perDay: 90, doors: 4, comfort: 6,
+  hess25: { mode: 'trolley', name: 'Hess lighTram 25', look: 'hess', cap: 190, len: 24.7, sections: 3, secs: [10.5, 6.8, 6.2], vmax: 50, acc: 1.15, cost: 170000, perKm: 0.55, perDay: 90, doors: 6, comfort: 5,
+           desc: 'A Swiss double-articulated trolleybus nearly 25 m long, as in Lausanne: a tram\'s crowd on a trolleybus\'s wires.' },
+  t3:    { mode: 'tram', name: 'Tatra T3', look: 'tatra', high: true, cap: 110, len: 15.1, sections: 1, vmax: 55, acc: 0.9, cost: 65000, perKm: 0.5, perDay: 70, doors: 3, comfort: -6,
+           desc: 'One classic high-floor Tatra car, second-hand: the cheapest way onto the rails, for the quieter lines.' },
+  tram2: { mode: 'tram', name: 'Tatra T3 pair', look: 'tatra', high: true, cap: 220, len: 31, sections: 2, vmax: 55, acc: 0.9, cost: 140000, perKm: 0.9, perDay: 130, doors: 6, comfort: -6, coupled: true,
+           desc: 'Two coupled high-floor Tatras, bought second-hand: cheap and roomy, but rattly, with steps to climb.' },
+  kt8:   { mode: 'tram', name: 'Tatra KT8D5', look: 'kt8', high: true, cap: 230, len: 30.3, sections: 3, secs: [11.6, 6.3, 11.6], vmax: 60, acc: 1.0, cost: 150000, perKm: 0.85, perDay: 120, doors: 5, comfort: -3,
+           desc: 'Tatra\'s long articulated tram with a cab at each end, as in Košice and Prague: big and sturdy, with steps up at the doors.' },
+  tram3: { mode: 'tram', name: 'Low-floor tram 20 m', cap: 140, len: 20, sections: 3, secs: [7.6, 4, 7.6], vmax: 60, acc: 1.2, cost: 200000, perKm: 0.5, perDay: 90, doors: 4, comfort: 6,
            desc: 'Modern three-section tram: step-free and smooth.' },
-  tram5: { mode: 'tram', name: 'Low-floor tram 32 m', cap: 230, len: 32, sections: 5, vmax: 60, acc: 1.2, cost: 300000, perKm: 0.7, perDay: 120, doors: 6, comfort: 6,
+  tram5: { mode: 'tram', name: 'Low-floor tram 32 m', cap: 230, len: 32, sections: 5, secs: [7.2, 4.2, 7, 4.2, 7.2], vmax: 60, acc: 1.2, cost: 300000, perKm: 0.7, perDay: 120, doors: 6, comfort: 6,
            desc: 'Long five-section tram for trunk lines.' },
+  forcity: { mode: 'tram', name: 'Škoda 15T ForCity', look: 'forcity', cap: 230, len: 31.4, sections: 4, secs: [8.6, 6.65, 6.65, 8.6], vmax: 60, acc: 1.25, cost: 330000, perKm: 0.65, perDay: 115, doors: 6, comfort: 8,
+           desc: 'Prague\'s sleek four-section low-floor tram, with its pointed nose and big windows: the smoothest ride on rails.' },
 };
 const DRIVER_HOUR = 24;            // € per vehicle-hour in service
 const MOVE_COST = 500;              // moving a stop to another spot
@@ -326,7 +346,7 @@ const Net = {
     v *= 1 - traffic;
     // climbing: diesel buses crawl up steep streets; electric vehicles barely notice
     const rise = (sp.fwd ? 1 : -1) * e.rise / (e.len || 1);
-    if (rise > 0.03) v *= Math.max(0.45, 1 - (rise - 0.03) * (T.mode === 'bus' && T !== VEHICLES.ebus ? 6 : 2.5));
+    if (rise > 0.03) v *= Math.max(0.45, 1 - (rise - 0.03) * (T.mode === 'bus' && !T.electric ? 6 : 2.5));
     return Math.max(2, v);
   },
 

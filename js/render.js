@@ -387,52 +387,166 @@ const Render = {
 
   // ---------- vehicles ----------
   POLE_BASE: 5.0,                  // a trolleybus's poles stand this far from its back end
-  // a bus or trolleybus section, as the real one is built (SOR's low-floor City and NS bodies): 2.55 m wide, the
-  // side panels in the line's colour under the window band, the white roof with what's on it; the big windscreen
-  // and the destination display, the doors on the kerb side, wheels where the axles are. Two geometries a section
-  // (the paint, coloured by the line, and the rest, coloured in itself), made once a model and shared.
+  // the pieces the bodies are made of: a box, or a solid from one outline up to another above it (a tram's nose,
+  // a roof curving down at the ends), each coloured in itself (hex) or left for the paint, which takes the line's
+  // colour; then all of a body's pieces made one geometry
+  vcolor(g, hex) {
+    const c = this._vc || (this._vc = new THREE.Color());
+    c.setHex(hex);
+    const a = new Float32Array(g.attributes.position.count * 3);
+    for (let j = 0; j < a.length; j += 3) { a[j] = c.r; a[j + 1] = c.g; a[j + 2] = c.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+    return g;
+  },
+  vbox(to, sx, sy, sz, x, y, z, hex) {
+    const g = new THREE.BoxGeometry(sx, sy, sz).translate(x, y, z);
+    if (hex !== undefined) this.vcolor(g, hex);
+    to.push(g);
+  },
+  // (a and b: lists of [x, z] round a convex outline, as many in each, each corner of b over its own in a)
+  vloft(to, a, y0, b, y1, hex) {
+    const n = a.length, P = [];
+    const tri = (p, py, q, qy, r, ry) => P.push(p[0], py, p[1], q[0], qy, q[1], r[0], ry, r[1]);
+    for (let k = 0; k < n; k++) {
+      const k1 = (k + 1) % n;
+      tri(a[k], y0, a[k1], y0, b[k1], y1); tri(a[k], y0, b[k1], y1, b[k], y1);
+    }
+    for (let k = 1; k < n - 1; k++) { tri(b[0], y1, b[k], y1, b[k + 1], y1); tri(a[0], y0, a[k + 1], y0, a[k], y0); }
+    // (every face turned outwards, away from the middle of the solid)
+    let mx = 0, my = 0, mz = 0;
+    for (let j = 0; j < P.length; j += 3) { mx += P[j]; my += P[j + 1]; mz += P[j + 2]; }
+    mx /= P.length / 3; my /= P.length / 3; mz /= P.length / 3;
+    for (let j = 0; j < P.length; j += 9) {
+      const ux = P[j + 3] - P[j], uy = P[j + 4] - P[j + 1], uz = P[j + 5] - P[j + 2], wx = P[j + 6] - P[j], wy = P[j + 7] - P[j + 1], wz = P[j + 8] - P[j + 2];
+      const fx = (P[j] + P[j + 3] + P[j + 6]) / 3 - mx, fy = (P[j + 1] + P[j + 4] + P[j + 7]) / 3 - my, fz = (P[j + 2] + P[j + 5] + P[j + 8]) / 3 - mz;
+      if ((uy * wz - uz * wy) * fx + (uz * wx - ux * wz) * fy + (ux * wy - uy * wx) * fz < 0) for (let q = 3; q < 6; q++) { const t = P[j + q]; P[j + q] = P[j + q + 3]; P[j + q + 3] = t; }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.computeVertexNormals();
+    if (hex !== undefined) this.vcolor(g, hex);
+    to.push(g);
+  },
+  vmerge(list) {
+    const pos = [], nor = [], col = [];
+    for (const g0 of list) {
+      const g = g0.index ? g0.toNonIndexed() : g0;
+      pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array);
+      if (g.attributes.color) col.push(...g.attributes.color.array);
+      if (g !== g0) g.dispose();
+      g0.dispose();
+    }
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    if (col.length) out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    out.userData.shared = true;
+    return out;
+  },
+
+  // a bus or trolleybus section, as the real one is built: 2.55 m wide, the side panels in the line's colour under
+  // the window band, the white roof with what's on it; the windscreen and the destination display, the doors on the
+  // kerb side, wheels where the axles are. Two geometries a section (the paint, coloured by the line, and the rest,
+  // coloured in itself), made once a model and shared. How the body looks (T.look):
+  //   sor (the default): SOR's low-floor City and NS bodies, the glass down to the bumper
+  //   urbanway, urbino, hess: the newer faces, the glass up into the roof and a black mask round the lamps; the
+  //     Urbanway's engine in a tower at the back on the left, the Hess's roof faired over as a tram's
+  //   karosa, ikarus, tr14 (the old high-floor ones, T.high): the floor up three steps, so the windows higher; two
+  //     flat panes in front, the destination in a box over them; cream over the windows; folding doors
   busGeo(key, T, i) {
     const k = key + ':' + i, cache = this._busGeo || (this._busGeo = new Map());
     if (cache.has(k)) return cache.get(k);
-    const n = T.sections, L = T.secs ? T.secs[i] : T.len, front = i === 0, rear = i === n - 1;
-    const W = 2.55, hw = W / 2, H = 2.95, SKIRT = 0.32, BELT = 1.05, EAVE = 2.45, R = 0.5;
+    const look = T.look || 'sor', old = !!T.high, n = T.sections, L = T.secs ? T.secs[i] : T.len, front = i === 0, rear = i === n - 1;
+    const W = 2.55, hw = W / 2, H = old ? 3.05 : 2.95, SKIRT = old ? 0.42 : 0.32, BELT = old ? 1.36 : 1.05, EAVE = old ? 2.66 : 2.45, R = 0.5;
     const paint = [], rest = [], c = new THREE.Color();
-    const box = (to, sx, sy, sz, x, y, z, hex) => {
-      const g = new THREE.BoxGeometry(sx, sy, sz).translate(x, y, z);
-      if (hex !== undefined) { c.setHex(hex); const a = new Float32Array(g.attributes.position.count * 3); for (let j = 0; j < a.length; j += 3) { a[j] = c.r; a[j + 1] = c.g; a[j + 2] = c.b; } g.setAttribute('color', new THREE.BufferAttribute(a, 3)); }
-      to.push(g);
-    };
-    const GLASS = 0x1d2530, ROOF = 0xeeeeea, DARK = 0x2a2a2a, TYRE = 0x161616, HUB = 0x9a9a9a;
-    // the body: side panels and ends in the line's colour, the window band round it, the roof
+    const box = (to, sx, sy, sz, x, y, z, hex) => this.vbox(to, sx, sy, sz, x, y, z, hex);
+    const GLASS = 0x1d2530, ROOF = 0xeeeeea, DARK = 0x2a2a2a, TYRE = 0x161616, HUB = 0x9a9a9a, CREAM = 0xefe6cf, AMBER = 0xffb02e, LAMP = 0xfff3c4;
+    // the body: side panels and ends in the line's colour, the window band round it, the roof (on an old one the
+    // band over the windows cream, and a cream stripe under them)
     box(paint, L, BELT - SKIRT, W, 0, (SKIRT + BELT) / 2, 0);
     box(rest, L - 0.02, EAVE - BELT, W - 0.02, 0, (BELT + EAVE) / 2, 0, GLASS);
-    box(paint, L, H - EAVE, W, 0, (EAVE + H) / 2, 0);
-    // (pillars between the side windows, in the paint, every 1.6 m or so)
-    const np = Math.max(1, Math.round(L / 1.6));
+    box(old ? rest : paint, L, H - EAVE, W, 0, (EAVE + H) / 2, 0, old ? CREAM : undefined);
+    // (pillars between the side windows, in the paint, every 1.6 m or so; an old one's windows narrower)
+    const np = Math.max(1, Math.round(L / (old ? 1.25 : 1.6)));
     for (let j = 1; j < np; j++) for (const z of [-hw, hw]) box(paint, 0.12, EAVE - BELT, 0.03, -L / 2 + j * L / np, (BELT + EAVE) / 2, z);
+    if (old) for (const z of [-1, 1]) box(rest, L - 0.1, 0.1, 0.04, 0, BELT - 0.07, z * (hw + 0.01), CREAM);
     box(rest, L - 0.3, 0.06, W - 0.1, 0, H + 0.03, 0, ROOF);
     box(rest, L - 0.4, 0.2, W - 0.3, 0, SKIRT - 0.1, 0, DARK);                 // (underneath, between the wheels)
-    if (front) {
+    if (front && old) {
+      // two flat panes with a pillar between, the destination in a box over them; under them a black band with
+      // the lamps (round, two a side, on a Karosa; square on a 14Tr), or on an Ikarus a bumper the full width with
+      // the lamps over its corners and a bright grille between
+      const y0 = BELT - 0.32, y1 = EAVE + 0.04;
+      for (const z of [-1, 1]) box(rest, 0.04, y1 - y0, hw - 0.17, L / 2 + 0.01, (y0 + y1) / 2, z * (hw / 2 + 0.03), GLASS);
+      box(paint, 0.03, y1 - BELT, 0.24, L / 2, (BELT + y1) / 2, 0);
+      box(rest, 0.08, 0.3, W - 0.6, L / 2 + 0.04, EAVE + 0.2, 0, DARK);
+      box(rest, 0.04, 0.2, W - 0.8, L / 2 + 0.09, EAVE + 0.2, 0, AMBER);
+      if (look === 'ikarus') {
+        box(rest, 0.08, 0.28, W, L / 2 + 0.03, SKIRT + 0.14, 0, DARK);
+        box(rest, 0.04, 0.2, 1.0, L / 2 + 0.02, SKIRT + 0.45, 0, 0xb8bcc0);
+        for (const z of [-1, 1]) box(rest, 0.05, 0.16, 0.42, L / 2 + 0.03, SKIRT + 0.45, z * (hw - 0.3), LAMP);
+      } else {
+        box(rest, 0.05, 0.42, W - 0.08, L / 2 + 0.02, SKIRT + 0.4, 0, DARK);
+        box(rest, 0.07, 0.18, W, L / 2 + 0.03, SKIRT + 0.07, 0, DARK);           // bumper
+        if (look === 'karosa') {
+          for (const z of [-1, 1]) for (const zz of [hw - 0.24, hw - 0.5]) {
+            rest.push(this.vcolor(new THREE.CylinderGeometry(0.09, 0.09, 0.04, 12).rotateZ(Math.PI / 2).translate(L / 2 + 0.05, SKIRT + 0.42, z * zz), LAMP));
+          }
+        } else for (const z of [-1, 1]) box(rest, 0.05, 0.16, 0.38, L / 2 + 0.05, SKIRT + 0.42, z * (hw - 0.32), LAMP);
+      }
+      for (const z of [-1, 1]) {
+        box(rest, 0.06, 0.06, 0.32, L / 2 - 0.05, 2.35, z * (hw + 0.14), DARK);
+        box(rest, 0.08, 0.36, 0.06, L / 2 - 0.05, 2.15, z * (hw + 0.3), DARK);
+      }
+    } else if (front && look !== 'sor') {
+      // the glass up into the roof with the display behind it at the top, and a black mask round the lamps below
+      // (the Urbanway's glass stopping under a band in the paint; the Hess's framed in black all round, as a tram's)
+      const top = look === 'urbanway' ? EAVE + 0.2 : H - 0.06, bot = look === 'hess' ? 0.62 : 0.74;
+      if (look === 'hess') box(rest, 0.03, top - bot + 0.12, W - 0.06, L / 2 + 0.005, (top + bot) / 2, 0, DARK);
+      box(rest, 0.04, top - bot, W - 0.2, L / 2 + 0.015, (top + bot) / 2, 0, GLASS);
+      box(rest, 0.05, 0.3, W - 0.24, L / 2 + 0.03, top - 0.2, 0, DARK);
+      box(rest, 0.05, 0.2, W - 0.6, L / 2 + 0.045, top - 0.2, 0, AMBER);
+      box(rest, 0.05, bot - SKIRT, W - 0.04, L / 2 + 0.02, (SKIRT + bot) / 2, 0, DARK);
+      for (const z of [-1, 1]) box(rest, 0.05, 0.1, 0.5, L / 2 + 0.05, bot - 0.2, z * (hw - 0.35), LAMP);
+      for (const z of [-1, 1]) {
+        box(rest, 0.06, 0.06, 0.32, L / 2 - 0.05, 2.2, z * (hw + 0.14), DARK);
+        box(rest, 0.08, 0.36, 0.06, L / 2 - 0.05, 2.0, z * (hw + 0.3), DARK);
+      }
+    } else if (front) {
       // windscreen down to the bumper, destination display over it, headlights, mirrors on stalks
       box(rest, 0.04, EAVE + 0.15 - 0.72, W - 0.2, L / 2 + 0.01, (0.72 + EAVE + 0.15) / 2, 0, GLASS);
-      box(rest, 0.05, 0.24, W - 0.5, L / 2 + 0.03, EAVE + 0.29, 0, 0xffb02e);
+      box(rest, 0.05, 0.24, W - 0.5, L / 2 + 0.03, EAVE + 0.29, 0, AMBER);
       box(rest, 0.06, 0.2, W, L / 2 + 0.02, SKIRT + 0.1, 0, DARK);             // bumper
-      for (const z of [-hw + 0.3, hw - 0.3]) box(rest, 0.05, 0.12, 0.4, L / 2 + 0.03, 0.62, z, 0xfff3c4);
+      for (const z of [-hw + 0.3, hw - 0.3]) box(rest, 0.05, 0.12, 0.4, L / 2 + 0.03, 0.62, z, LAMP);
       for (const z of [-1, 1]) {
         box(rest, 0.06, 0.06, 0.32, L / 2 - 0.05, 2.2, z * (hw + 0.14), DARK);
         box(rest, 0.08, 0.36, 0.06, L / 2 - 0.05, 2.0, z * (hw + 0.3), DARK);
       }
     } else box(paint, 0.04, H - SKIRT - 0.3, W - 0.1, L / 2 + 0.01, (SKIRT + H) / 2, 0);
-    if (rear) {
-      // the engine at the back: a small rear window high up, the grille, tail lights
-      box(rest, 0.04, 0.7, W - 0.5, -L / 2 - 0.01, EAVE - 0.4, 0, T.mode === 'bus' && key !== 'ebus' ? GLASS : 0x2a3440);
+    if (rear && old) {
+      // a big rear window, under it the engine's grille (a trolleybus has none), tail lights, the line's number
+      box(rest, 0.04, EAVE - BELT - 0.2, W - 0.4, -L / 2 - 0.01, (BELT + EAVE) / 2 + 0.05, 0, GLASS);
+      if (T.mode === 'bus') box(rest, 0.04, 0.45, W - 0.6, -L / 2 - 0.01, SKIRT + 0.4, 0, DARK);
+      for (const z of [-hw + 0.18, hw - 0.18]) box(rest, 0.05, 0.4, 0.2, -L / 2 - 0.02, BELT - 0.2, z, 0xd8282b);
+      box(rest, 0.07, 0.18, W, -L / 2 - 0.03, SKIRT + 0.07, 0, DARK);
+      box(rest, 0.05, 0.2, 0.8, -L / 2 - 0.02, EAVE + 0.2, 0, AMBER);
+    } else if (rear) {
+      // the engine at the back: a small rear window high up, the grille, tail lights (an Urbanway's engine stands
+      // in a tower in the left corner: its rear window only on the right, the last side window on the left shut)
+      if (look === 'urbanway') {
+        box(rest, 0.04, 0.7, hw - 0.3, -L / 2 - 0.01, EAVE - 0.4, hw / 2, GLASS);
+        box(paint, 1.4, EAVE - BELT - 0.02, 0.03, -L / 2 + 0.75, (BELT + EAVE) / 2, -hw - 0.005);
+        box(paint, 0.03, EAVE - BELT - 0.02, hw - 0.05, -L / 2 - 0.005, (BELT + EAVE) / 2, -hw / 2 - 0.02);
+      } else box(rest, 0.04, 0.7, W - 0.5, -L / 2 - 0.01, EAVE - 0.4, 0, T.mode === 'bus' && !T.electric ? GLASS : 0x2a3440);
       box(rest, 0.04, 0.5, W - 0.6, -L / 2 - 0.01, 0.75, 0, DARK);
       for (const z of [-hw + 0.15, hw - 0.15]) box(rest, 0.05, 0.6, 0.18, -L / 2 - 0.02, 1.15, z, 0xd8282b);
-      box(rest, 0.05, 0.24, W - 0.8, -L / 2 - 0.02, EAVE + 0.29, 0, 0xffb02e);   // (the line's number at the back)
+      box(rest, 0.05, 0.24, W - 0.8, -L / 2 - 0.02, EAVE + 0.29, 0, AMBER);   // (the line's number at the back)
     } else box(paint, 0.04, H - SKIRT - 0.3, W - 0.1, -L / 2 - 0.01, (SKIRT + H) / 2, 0);
     // axles: on a solo bus 2.7 m behind the front and 3.2 m ahead of the back; an articulated one has its middle
-    // axle under the front section's back end and the driven one under the rear section
-    const axles = n === 1 ? [L / 2 - 2.7, -L / 2 + 3.2] : front ? [L / 2 - 2.7, -L / 2 + 2.0] : [-L / 2 + 2.6];
+    // axle under the front section's back end and the driven one under the rear section (and a section between,
+    // its own under its back half). The old ones' wheels nearer the ends
+    const axles = n === 1 ? (old ? (look === 'tr14' ? [L / 2 - 2.3, -L / 2 + 2.95] : [L / 2 - 2.45, -L / 2 + 3.05]) : [L / 2 - 2.7, -L / 2 + 3.2])
+      : front ? (old ? [L / 2 - 2.3, -L / 2 + 2.2] : [L / 2 - 2.7, -L / 2 + 2.0]) : rear ? [-L / 2 + 2.6] : [-L / 2 + 2.4];
     for (const x of axles) for (const z of [-1, 1]) {
       box(rest, 1.3, 0.62, 0.04, x, SKIRT + 0.3, z * (hw + 0.005), DARK);      // the arch round it
       const t = new THREE.CylinderGeometry(R, R, 0.3, 14).rotateX(Math.PI / 2).translate(x, R, z * (hw - 0.13));
@@ -445,16 +559,29 @@ const Render = {
     }
     // doors on the kerb side (+z): double doors, the first beside the driver, the rest spread over the floor
     // between the axles and behind the back one, as on the real bodies
-    const doors = n === 1 ? (T.doors === 2 ? [L / 2 - 1.0, -L / 2 + 1.6] : [L / 2 - 1.0, 0.2, -L / 2 + 1.4]) : front ? [L / 2 - 1.0, -0.6] : [L / 2 - 1.6, -L / 2 + 1.2];
+    const doors = n === 1 ? (old ? [L / 2 - 0.95, 0.3, -L / 2 + 1.35] : T.doors === 2 ? [L / 2 - 1.0, -L / 2 + 1.6] : [L / 2 - 1.0, 0.2, -L / 2 + 1.4])
+      : front ? (old ? [L / 2 - 0.95, -0.4] : [L / 2 - 1.0, -0.6]) : rear ? (old ? [L / 2 - 1.2, -L / 2 + 1.0] : [L / 2 - 1.6, -L / 2 + 1.2]) : [L / 2 - 1.4, -L / 2 + 0.9];
     for (const x of doors) {
+      if (old) {
+        // (folding doors of four leaves, down to the step: a frame, the glass, the leaves' edges, a rail across)
+        box(rest, 1.3, EAVE - SKIRT, 0.03, x, (SKIRT + EAVE) / 2, hw + 0.01, 0x8a9199);
+        box(rest, 1.18, EAVE - SKIRT - 0.1, 0.04, x, (SKIRT + EAVE) / 2, hw + 0.02, 0x4a5d6e);
+        for (const d of [-0.3, 0, 0.3]) box(rest, 0.04, EAVE - SKIRT - 0.1, 0.05, x + d, (SKIRT + EAVE) / 2, hw + 0.03, 0x8a9199);
+        box(rest, 1.18, 0.05, 0.05, x, BELT - 0.05, hw + 0.03, 0x8a9199);
+        continue;
+      }
       // (lighter glass than the windows, in a grey frame, split down the middle)
       box(rest, 1.36, EAVE - SKIRT, 0.03, x, (SKIRT + EAVE) / 2, hw + 0.01, 0x8a9199);
       box(rest, 1.22, EAVE - SKIRT - 0.12, 0.04, x, (SKIRT + EAVE) / 2 - 0.02, hw + 0.02, 0x4a5d6e);
       box(rest, 0.05, EAVE - SKIRT - 0.12, 0.05, x, (SKIRT + EAVE) / 2 - 0.02, hw + 0.03, 0x8a9199);
     }
-    // what's on the roof: air conditioning (all), the batteries (electric bus), the traction gear (trolleybus)
-    if (front) box(rest, 2.2, 0.28, 1.7, L / 2 - 3.4, H + 0.14, 0, 0xdedfdc);
-    if (key === 'ebus') { box(rest, 2.6, 0.34, 2.0, -0.4, H + 0.17, 0, 0xcfd2d4); box(rest, 2.6, 0.34, 2.0, -3.2, H + 0.17, 0, 0xcfd2d4); }
+    // what's on the roof: air conditioning (the newer ones; the old ones have hatches to open, the Hess has its
+    // fairing), the batteries (an electric bus), the traction gear (a trolleybus)
+    const gear = T.mode === 'trolley' && rear ? -L / 2 + this.POLE_BASE + 0.6 : -Infinity;
+    if (old) { for (const x of [L / 4, -L / 4]) if (x - 0.4 > gear) box(rest, 0.75, 0.07, 0.75, x, H + 0.035, 0, 0xcfd0cc); }
+    else if (look === 'hess') { if (!rear) box(rest, L - 1.0, 0.4, 2.15, 0, H + 0.2, 0, 0xdedfdc); }
+    else if (front) box(rest, 2.2, 0.28, 1.7, L / 2 - 3.4, H + 0.14, 0, 0xdedfdc);
+    if (T.electric) for (const x of front ? [-0.4, -3.2] : [L / 2 - 2.4]) box(rest, 2.6, 0.34, 2.0, x, H + 0.17, 0, 0xcfd2d4);
     if (T.mode === 'trolley' && rear) {
       // (the gear's cover from the poles' base back towards the end; the base 5 m from the back)
       const base = -L / 2 + this.POLE_BASE;
@@ -466,32 +593,195 @@ const Render = {
       const gap = (T.len - T.secs.reduce((a, b) => a + b, 0)) / (n - 1);
       box(rest, gap + 0.3, H - 0.5, W - 0.15, L / 2 + gap / 2, (0.5 + H) / 2, 0, 0x333333);
     }
-    const merge = (list) => {
-      const pos = [], nor = [], col = [];
-      for (const g0 of list) {
-        const g = g0.toNonIndexed();
-        pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array);
-        if (g.attributes.color) col.push(...g.attributes.color.array);
-        g.dispose(); g0.dispose();
-      }
-      const out = new THREE.BufferGeometry();
-      out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-      if (col.length) out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-      out.userData.shared = true;
-      return out;
-    };
-    const res = { paint: merge(paint), rest: merge(rest), L };
+    const res = { paint: this.vmerge(paint), rest: this.vmerge(rest), L };
     cache.set(k, res);
     return res;
   },
+
+  // a tram's sections: their lengths (as built, or the length shared out evenly) and the gap between two
+  tramGap(T) {
+    if (T.sections < 2) return 0;
+    return T.secs ? (T.len - T.secs.reduce((a, b) => a + b, 0)) / (T.sections - 1) : T.coupled ? 0.9 : 0.25;
+  },
+  tramSecs(T) { return T.secs || Array(T.sections).fill((T.len - this.tramGap(T) * (T.sections - 1)) / T.sections); },
+  // a tram section, as the real ones are built: the panels under the windows in the line's colour, the window band
+  // all round, the roof; a cab at the front (and at the back too of one driven from either end), its nose shaped
+  // as the model's is; doors on the right (on both sides of one driven from either end), bogies where they are.
+  // How it looks (T.look):
+  //   tatra: the high-floor Tatra T3, its ends rounded, trimmed in cream, the bogies in sight under it
+  //   kt8: Tatra's articulated KT8D5, its ends angled, a cab at each, the middle on bogies shared with the ends
+  //   lowfloor (the default): a modern low-floor tram, a cab at each end, a black mask round the windscreen,
+  //     fairings on the roof; the short sections between the long ones hung from them, with no bogie
+  //   forcity: Škoda's 15T, a pointed nose, the glass down low, each section on its own bogie
+  // Two geometries a section (paint and the rest, as a bus's), and top: the height the pantograph stands on.
+  tramGeo(key, T, i) {
+    const k = key + ':' + i, cache = this._tramGeo || (this._tramGeo = new Map());
+    if (cache.has(k)) return cache.get(k);
+    const look = T.look || 'lowfloor', tatra = look === 'tatra' || look === 'kt8', n = T.sections;
+    const secs = this.tramSecs(T), gap = this.tramGap(T), L = secs[i];
+    // (a coupled pair: each car a whole tram, its cab in front)
+    const bidi = look === 'kt8' || look === 'lowfloor';
+    const cabF = i === 0 || !!T.coupled, cabB = bidi && i === n - 1, tailB = !bidi && (i === n - 1 || !!T.coupled), endB = cabB || tailB;
+    const W = tatra ? 2.5 : 2.46, hw = W / 2;
+    const SK = tatra ? 0.5 : 0.16, BELT = tatra ? 1.42 : look === 'forcity' ? 0.86 : 0.98, EAVE = tatra ? 2.55 : look === 'forcity' ? 2.62 : 2.5, H = tatra ? 3.06 : 3.3;
+    const GLASS = 0x1d2530, DARK = 0x2a2a2a, ROOF = 0xdcdcd6, CREAM = 0xefe6cf, AMBER = 0xffb02e, LAMP = 0xfff3c4, RED = 0xd8282b;
+    // the ends in plan: [back from the end, part of the half width] from the side round to the middle
+    const NOSE = {
+      round: [[1.5, 1], [0.9, 0.94], [0.44, 0.82], [0.13, 0.68], [0, 0.56]],
+      chamfer: [[0.6, 1], [0, 0.76]],
+      taper: [[1.5, 1], [0.7, 0.9], [0.2, 0.74], [0, 0.62]],
+      vee: [[2.1, 1], [1.15, 0.8], [0.45, 0.46], [0, 0.2]],
+      flat: [[0, 1]],
+    };
+    const nose = { tatra: 'round', kt8: 'chamfer', lowfloor: 'taper', forcity: 'vee' }[look];
+    const fe = NOSE[cabF ? nose : 'flat'], be = NOSE[cabB ? nose : tailB ? (look === 'tatra' ? 'round' : 'taper') : 'flat'];
+    // and in elevation: at each height, how far in from all round and how far back the ends are (the bottom of a
+    // nose tucked in, the windscreen sloping back, the roof curving down to the ends and the sides)
+    const slope = { tatra: 0.1, kt8: 0.32, lowfloor: 0.3, forcity: 0.55 }[look], dome = { tatra: 0.45, kt8: 0.2, lowfloor: 0.25, forcity: 0.3 }[look];
+    const LV = [[SK, 0, 0.12], [BELT, 0, 0], [EAVE, 0, slope], [H - 0.22, 0.02, slope + dome * 0.3], [H, 0.16, slope + dome]];
+    const lv = (y) => {
+      let j = 0; while (j < LV.length - 2 && y > LV[j + 1][0]) j++;
+      const [y0, i0, p0] = LV[j], [y1, i1, p1] = LV[j + 1], f = Math.min(1, Math.max(0, (y - y0) / (y1 - y0)));
+      return [i0 + (i1 - i0) * f, p0 + (p1 - p0) * f];
+    };
+    const plan = (y, out) => { const [ins, p] = lv(y); return this.vplan(L, hw, fe, be, ins - out, cabF ? p : 0, endB ? p : 0); };
+    // (a band of the body from y0 up to y1, out from its surface by out; cut where the elevation bends)
+    const band = (to, y0, y1, hex, out = 0) => {
+      const ys = [y0, ...LV.map((l) => l[0]).filter((y) => y > y0 + 1e-6 && y < y1 - 1e-6), y1];
+      for (let j = 0; j + 1 < ys.length; j++) this.vloft(to, plan(ys[j], out), ys[j], plan(ys[j + 1], out), ys[j + 1], hex);
+    };
+    // (the same over one end only: the nose, s = 1, or the back, s = -1)
+    const cap = (to, s, y0, y1, hex, out) => {
+      const m = 2 * fe.length, part = (y) => (s > 0 ? plan(y, out).slice(0, m) : plan(y, out).slice(m));
+      this.vloft(to, part(y0), y0, part(y1), y1, hex);
+    };
+    // (round an end at height y, from its right side across to its left: the outline of its nose, and laid along it
+    // between z0 and z1, a strip hgt high, piece by piece as the nose turns: a display, a bumper, the lamps)
+    const rim = (s, y) => {
+      const P = s > 0 ? fe : be, [ins, p] = lv(y), h = hw - ins, x = s * (L / 2 - ins - ((s > 0 ? cabF : endB) ? p : 0));
+      const pts = P.map(([d, f]) => [x - s * d, h * f]);
+      return [...pts, ...pts.slice().reverse().map(([px, pz]) => [px, -pz])];
+    };
+    const strip = (s, y, z0, z1, hgt, hex) => {
+      const R = rim(s, y);
+      for (let j = 0; j + 1 < R.length; j++) {
+        const [ax, az] = R[j], [bx, bz] = R[j + 1];
+        if (az - bz < 1e-6) continue;
+        const t0 = Math.max(0, (az - z0) / (az - bz)), t1 = Math.min(1, (az - z1) / (az - bz));
+        if (t1 - t0 < 1e-6) continue;
+        const px = ax + (bx - ax) * t0, pz = az + (bz - az) * t0, qx = ax + (bx - ax) * t1, qz = az + (bz - az) * t1;
+        const len = Math.hypot(qx - px, qz - pz), cx = (px + qx) / 2, cz = (pz + qz) / 2;
+        let nx = -(qz - pz) / len, nz = (qx - px) / len;
+        if (nx * cx + nz * cz < 0) { nx = -nx; nz = -nz; }
+        const g = new THREE.BoxGeometry(0.05, hgt, len + 0.01).rotateY(Math.atan2(-nz, nx)).translate(cx + nx * 0.02, y, cz + nz * 0.02);
+        rest.push(this.vcolor(g, hex));
+      }
+    };
+    const paint = [], rest = [];
+    const box = (to, sx, sy, sz, x, y, z, hex) => this.vbox(to, sx, sy, sz, x, y, z, hex);
+    // the body: the panels under the windows (a Tatra's with a cream stripe along their top), the window band, the
+    // band over it (cream on a Tatra), the roof
+    band(paint, SK, tatra ? BELT - 0.12 : BELT);
+    if (tatra) band(rest, BELT - 0.12, BELT, CREAM);
+    band(rest, BELT, EAVE, GLASS, -0.015);
+    band(tatra ? rest : paint, EAVE, H - 0.22, tatra ? CREAM : undefined);
+    band(rest, H - 0.22, H, ROOF);
+    // doors and bogies, section by section as the model's are laid out
+    const lay = (j) => {
+      const Lj = secs[j], e0 = j === 0, e1 = j === n - 1;
+      if (look === 'tatra') return { doors: [Lj / 2 - 2.3, -0.3, -Lj / 2 + 2.25], bogies: [Lj / 2 - 4.2, -Lj / 2 + 4.2] };
+      if (look === 'kt8') return e0 ? { doors: [Lj / 2 - 1.85, -Lj / 2 + 1.3], bogies: [Lj / 2 - 3.9] } : e1 ? { doors: [-Lj / 2 + 1.85, Lj / 2 - 1.3], bogies: [-Lj / 2 + 3.9] }
+        : { doors: [0], bogies: [Lj / 2 + gap / 2, -Lj / 2 - gap / 2] };   // (the middle's bogies under the joints)
+      if (look === 'forcity') return e0 ? { doors: [Lj / 2 - 2.85, -Lj / 2 + 1.1], bogies: [-0.9] } : e1 ? { doors: [Lj / 2 - 1.1, -Lj / 2 + 2.0], bogies: [0.9] }
+        : { doors: [j < n / 2 ? 1.9 : -1.9], bogies: [j < n / 2 ? -0.7 : 0.7] };
+      if (n === 1) return { doors: [Lj / 2 - 2.3, 0, -Lj / 2 + 2.3], bogies: [Lj / 2 - 4, -Lj / 2 + 4] };
+      if (e0 || e1) { const s = e0 ? 1 : -1; return { doors: (n === 3 ? [0, -2.6] : [-1.6]).map((x) => x * s), bogies: [s * (Lj / 2 - 1.5)] }; }
+      return Lj >= 6 ? { doors: [Lj / 2 - 1.1, -Lj / 2 + 1.1], bogies: [0] } : { doors: n >= 5 ? [0] : [], bogies: [] };
+    };
+    const { doors, bogies } = lay(i);
+    // pillars between the side windows, where the sides run straight (none where a door is)
+    const xa = -L / 2 + be[0][0] + 0.06, xb = L / 2 - fe[0][0] - 0.06, sp = { tatra: 1.15, kt8: 0, lowfloor: 1.7, forcity: 2.0 }[look];
+    if (sp) {
+      const m = Math.max(1, Math.round((xb - xa) / sp));
+      for (let j = 0; j <= m; j++) {
+        const x = xa + (xb - xa) * j / m;
+        if (doors.some((d) => Math.abs(d - x) < 0.75)) continue;
+        for (const z of [-1, 1]) box(tatra ? rest : paint, 0.12, EAVE - BELT, 0.03, x, (BELT + EAVE) / 2, z * (hw - 0.015), tatra ? CREAM : undefined);
+      }
+    }
+    // the doors: on a Tatra folding ones of four leaves, up the steps from low down; on the others two leaves
+    const door = (x, z) => {
+      const y0 = SK + 0.02, y1 = EAVE - (tatra ? 0.03 : 0.08), ym = (y0 + y1) / 2;
+      box(rest, 1.32, y1 - y0, 0.03, x, ym, z * (hw + 0.01), 0x8a9199);
+      box(rest, 1.2, y1 - y0 - 0.1, 0.04, x, ym, z * (hw + 0.02), 0x4a5d6e);
+      for (const d of tatra ? [-0.3, 0, 0.3] : [0]) box(rest, 0.05, y1 - y0 - 0.1, 0.05, x + d, ym, z * (hw + 0.03), 0x8a9199);
+    };
+    for (const x of doors) door(x, 1);
+    if (bidi) for (const x of lay(n - 1 - i).doors) door(-x, -1);
+    // the bogies: two side frames outside the wheels, a bolster across, four wheels
+    for (const bx of bogies) {
+      const r = tatra ? 0.33 : 0.3, y = tatra ? 0.46 : 0.36;
+      for (const z of [-1, 1]) box(rest, 2.3, 0.26, 0.1, bx, y, z * 0.9, DARK);
+      box(rest, 0.6, 0.22, 1.7, bx, y + 0.02, 0, DARK);
+      for (const x of [-0.95, 0.95]) for (const z of [-1, 1]) rest.push(this.vcolor(new THREE.CylinderGeometry(r, r, 0.12, 12).rotateX(Math.PI / 2).translate(bx + x, r, z * 0.72), 0x3a3a3a));
+    }
+    // (a Tatra's gear hangs under its floor between the bogies)
+    if (look === 'tatra') box(rest, 2 * (L / 2 - 4.2 - 1.3), 0.2, W - 0.6, 0, SK - 0.1, 0, DARK);
+    // a cab: its windscreen (a Tatra's reaching lower than the side windows; the others framed by a black mask), the
+    // destination over it, the lamps, the bumper and coupler. The back end of one driven from the front only: its
+    // window, the line's number, the tail lights
+    const ends = (s, drive) => {
+      if (drive && look === 'kt8') cap(rest, s, BELT - 0.3, BELT, GLASS, 0.012);
+      if (drive && !tatra) cap(rest, s, SK + 0.28, BELT, DARK, 0.012);
+      const dy = tatra ? EAVE + 0.14 : EAVE - 0.2, dw = { tatra: 1.1, kt8: 1.4, lowfloor: 1.3, forcity: 1.0 }[look];
+      if (drive) strip(s, dy, dw / 2, -dw / 2, 0.24, AMBER);
+      else strip(s, EAVE - 0.16, 0.3, -0.3, 0.2, AMBER);
+      const ly = tatra ? SK + 0.36 : SK + 0.5, lz = { tatra: 0.6, kt8: 0.66, lowfloor: 0.72, forcity: 0.66 }[look];
+      for (const z of [-lz, lz]) strip(s, ly, z + 0.14, z - 0.14, 0.12, drive ? LAMP : RED);
+      strip(s, SK + 0.08, hw, -hw, 0.16, DARK);
+      if (tatra) box(rest, 0.35, 0.14, 0.25, s * (L / 2 + 0.1), SK + 0.12, 0, DARK);
+    };
+    if (cabF) ends(1, true);
+    if (endB) ends(-1, cabB);
+    // between two sections: the bellows (or between the cars of a coupled pair, the coupling)
+    if (i > 0 && !T.coupled) box(rest, gap + 0.3, H - SK - 0.35, W - 0.2, L / 2 + gap / 2, (SK + 0.15 + H - 0.2) / 2, 0, 0x333333);
+    if (i > 0 && T.coupled) box(rest, gap + 0.3, 0.14, 0.24, L / 2 + gap / 2, SK + 0.12, 0, DARK);
+    // on the roof: a Tatra's resistors and gear; the low-floor ones' fairings over what they carry up there; the
+    // pantograph's base (on the middle section, or each car of a pair)
+    let top = H;
+    if (look === 'tatra') box(rest, 1.8, 0.22, 1.1, -L / 2 + 3.6, H + 0.08, 0, 0x6b6f72);
+    if (look === 'kt8' && (i === 0 || i === n - 1)) box(rest, 3.0, 0.3, 1.4, (i === 0 ? -1 : 1) * (L / 2 - 2.5), H + 0.12, 0, 0x8a8d90);
+    if (!tatra && L >= 6) {
+      const x1 = cabF ? L / 2 - fe[0][0] - slope - 0.4 : L / 2 - 0.4, x0 = endB ? -L / 2 + be[0][0] + slope + 0.4 : -L / 2 + 0.4;
+      const w = hw - 0.22, c = 0.25, w2 = w - 0.08, t = 0.45;
+      const oct = (a0, a1, ww) => [[a1, ww - c], [a1 - c, ww], [a0 + c, ww], [a0, ww - c], [a0, -ww + c], [a0 + c, -ww], [a1 - c, -ww], [a1, -ww + c]];
+      this.vloft(paint, oct(x0, x1, w), H - 0.04, oct(x0 + t, x1 - t, w2), H + 0.4);
+      top = H + 0.4;
+    }
+    if (i === Math.floor(n / 2) || T.coupled) box(rest, 0.9, 0.12, 1.1, 0, top + 0.06, 0, DARK);
+    const res = { paint: this.vmerge(paint), rest: this.vmerge(rest), L, top: top + 0.12 };
+    cache.set(k, res);
+    return res;
+  },
+  // the outline of a tram's body at some height, round in order: its sides straight, its ends as the profiles fe
+  // (front) and be (back) have them; inset: in from all round; pf, pb: the front, the back set back further
+  vplan(L, hw, fe, be, inset = 0, pf = 0, pb = 0) {
+    const out = [], h = hw - inset, xf = L / 2 - inset - pf, xb = -L / 2 + inset + pb;
+    for (let j = 0; j < fe.length; j++) out.push([xf - fe[j][0], h * fe[j][1]]);
+    for (let j = fe.length - 1; j >= 0; j--) out.push([xf - fe[j][0], -h * fe[j][1]]);
+    for (let j = 0; j < be.length; j++) out.push([xb + be[j][0], -h * be[j][1]]);
+    for (let j = be.length - 1; j >= 0; j--) out.push([xb + be[j][0], h * be[j][1]]);
+    return out;
+  },
+
   vehicleMesh(v) {
     const T = VEHICLES[v.model], line = v.line, g = new THREE.Group(), col = this.colorMat(line.color);
+    const restMat = this.mats.vehicle || (this.mats.vehicle = new THREE.MeshLambertMaterial({ vertexColors: true }));
+    g.userData.sections = [];
+    g.userData.vehicle = v;
     if (T.mode !== 'tram') {
       // buses and trolleybuses: their real bodies, in sections with their bellows between
       const n = T.sections, gap = T.secs ? (T.len - T.secs.reduce((a, b) => a + b, 0)) / Math.max(1, n - 1) : 0;
-      const restMat = this.mats.vehicle || (this.mats.vehicle = new THREE.MeshLambertMaterial({ vertexColors: true }));
-      g.userData.sections = [];
       let at = 0;
       for (let i = 0; i < n; i++) {
         const G = this.busGeo(v.model, T, i), s = new THREE.Group();
@@ -509,36 +799,28 @@ const Render = {
         g.userData.sections.push({ obj: s, off: at + G.L / 2 });
         at += G.L + gap;
       }
-      g.userData.vehicle = v;
       return g;
     }
-    const n = T.sections, gap = T.coupled ? 0.9 : 0.25, secL = (T.len - gap * (n - 1)) / n;
-    const H = T.mode === 'tram' ? 3.3 : 3.0, W = T.mode === 'tram' ? 2.4 : 2.5;
-    g.userData.sections = [];
+    // trams: their bodies section by section, the pantograph on the middle one (on each car of a coupled pair)
+    const n = T.sections, gap = this.tramGap(T);
+    let at = 0;
     for (let i = 0; i < n; i++) {
-      const s = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.BoxGeometry(secL, 1.25, W), col); body.position.y = 0.35 + 0.62; s.add(body);
-      const win = new THREE.Mesh(new THREE.BoxGeometry(secL - 0.1, 1.05, W - 0.04), this.mats.dark); win.position.y = 1.6 + 0.52; s.add(win);
-      const top = new THREE.Mesh(new THREE.BoxGeometry(secL, H - 2.65, W), this.mats.roof); top.position.y = 2.65 + (H - 2.65) / 2; s.add(top);
-      const under = new THREE.Mesh(new THREE.BoxGeometry(secL - 1, 0.35, W - 0.3), this.mats.under); under.position.y = 0.18; s.add(under);
-      if (T.mode === 'tram' && (i === Math.floor(n / 2) || T.coupled)) {
+      const G = this.tramGeo(v.model, T, i), s = new THREE.Group();
+      s.add(new THREE.Mesh(G.paint, col), new THREE.Mesh(G.rest, restMat));
+      if (i === Math.floor(n / 2) || T.coupled) {
         // pantograph pressed up against the contact wire 5.6 m above the rails: a diamond of arms under the head
-        const panY = 5.55, knee = [0.75, H + (panY - H) * 0.5];
+        const H = G.top, panY = 5.55, knee = [0.75, H + (panY - H) * 0.5];
         const pan = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.06, 1.6), this.mats.under); pan.position.set(0, panY, 0); s.add(pan);
-        for (const sx of [-1, 1]) for (const [y0, y1] of [[H + 0.05, knee[1]], [knee[1], panY]]) {
-          const x0 = y0 === H + 0.05 || y0 === panY ? 0 : sx * knee[0], x1 = y1 === panY ? 0 : sx * knee[0];
+        for (const sx of [-1, 1]) for (const [y0, y1] of [[H, knee[1]], [knee[1], panY]]) {
+          const x0 = y0 === H ? 0 : sx * knee[0], x1 = y1 === panY ? 0 : sx * knee[0];
           const len = Math.hypot(x1 - x0, y1 - y0), arm = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, 0.05), this.mats.under);
           arm.position.set((x0 + x1) / 2, (y0 + y1) / 2, 0); arm.rotation.z = Math.atan2(y1 - y0, x1 - x0); s.add(arm);
         }
       }
-      if (i === 0) {
-        const sign = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.35, 1.6), new THREE.MeshBasicMaterial({ color: 0xffc94d }));
-        sign.position.set(secL / 2 + 0.01, 2.45, 0); s.add(sign);
-      }
       g.add(s);
-      g.userData.sections.push({ obj: s, off: secL / 2 + i * (secL + gap) });
+      g.userData.sections.push({ obj: s, off: at + G.L / 2 });
+      at += G.L + gap;
     }
-    g.userData.vehicle = v;
     return g;
   },
 

@@ -186,6 +186,8 @@ const Garage = {
         <span>Length</span><b>${T.len} m${T.sections > 1 ? `, ${T.sections} sections` : ''}</b>
         <span>Carries</span><b>${T.cap} people</b>
         <span>Doors</span><b>${T.doors}</b>
+        <span>Floor</span><b>${T.high ? 'high: steps up at the doors, slower to board' : 'low, step-free'}</b>
+        <span>Runs on</span><b>${T.mode === 'bus' ? (T.electric ? 'batteries' : 'diesel') : 'overhead wire'}</b>
         <span>Top speed</span><b>${T.vmax} km/h</b>
         <span>Price</span><b>${money(T.cost)}</b>
         <span>Energy</span><b>€${T.perKm.toFixed(2)} per km</b>

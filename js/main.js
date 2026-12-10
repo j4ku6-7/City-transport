@@ -930,7 +930,7 @@ const App = {
       for (const [k, T] of Object.entries(VEHICLES)) {
         if (T.mode !== mode) continue;
         html += `<button class="pick" data-model="${k}"><span class="pk-ico">${MODES[mode].icon}</span><span class="pk-name">${T.name}</span>
-          <span class="pk-meta">${T.cap} people · ${T.vmax} km/h · ${money(T.cost)} · ${money(T.perKm)}/km · ${T.comfort > 0 ? '😊 comfy' : T.comfort < 0 ? '😕 rattly' : ''}</span>
+          <span class="pk-meta">${[`${T.cap} people`, `${T.vmax} km/h`, money(T.cost), `${money(T.perKm)}/km`, T.comfort > 0 ? '😊 comfy' : T.comfort < 0 ? '😕 rattly' : '', T.high ? 'steps up' : ''].filter(Boolean).join(' · ')}</span>
           <span class="pk-desc">${T.desc}</span></button>`;
       }
     }
