@@ -70,6 +70,7 @@ Real models, as they run in the game's cities: their length, sections, doors and
 | Iveco Urbanway 12M | 12 m | 95 | €56 000 | A little roomier, thriftier, smoother |
 | Mercedes-Benz Citaro | 12.1 m | 100 | €62 000 | Roomy, smooth and frugal |
 | SOR NS 12 Electric | 12 m | 80 | €90 000 | Battery: cheap to run, no wires |
+| Solaris Urbino 12 electric | 12 m | 85 | €95 000 | Battery, a little roomier |
 | Ikarus 280 | 16.5 m | 150 | €28 000 | The old "accordion"; *steps* |
 | Karosa B 941 | 17.4 m | 160 | €32 000 | Articulated, cheap and thirsty; *steps* |
 | SOR NB 18 City | 18.75 m | 140 | €75 000 | Same one driver, half again as many people |

@@ -448,17 +448,18 @@ const Render = {
   // the window band, the white roof with what's on it; the windscreen and the destination display, the doors on the
   // kerb side, wheels where the axles are. Two geometries a section (the paint, coloured by the line, and the rest,
   // coloured in itself), made once a model and shared. How the body looks (T.look):
-  //   sor (the default): SOR's low-floor City and NS bodies, the glass down to the bumper
-  //   urbanway, urbino, citaro, hess: the newer faces, the glass up into the roof and a black mask round the lamps;
-  //     the Urbanway's and the Citaro's engine in a tower at the back on the left, the Hess's roof faired over as a
-  //     tram's
+  //   sorNB (the default), sorBN, sorNS, citaro, urbino, hess: today's low-floor bodies, each its maker's (see
+  //     BUS_LOOKS and lowFloorGeo)
+  //   urbanway: the glass up into the roof under a band in the paint, a black mask round the lamps, the engine in a
+  //     tower at the back on the left
   //   karosa, karosa9, ikarus, tr14 (the old high-floor ones, T.high): the floor up three steps, so the windows
   //     higher; two flat panes in front (one on the B 941), the destination in a box over them; cream over the
   //     windows; folding doors
   busGeo(key, T, i) {
     const k = key + ':' + i, cache = this._busGeo || (this._busGeo = new Map());
     if (cache.has(k)) return cache.get(k);
-    const look = T.look || 'sor', old = !!T.high, n = T.sections, L = T.secs ? T.secs[i] : T.len, front = i === 0, rear = i === n - 1;
+    if (this.BUS_LOOKS[T.look || 'sorNB']) { const res = this.lowFloorGeo(T, i, T.look || 'sorNB'); cache.set(k, res); return res; }
+    const look = T.look, old = !!T.high, n = T.sections, L = T.secs ? T.secs[i] : T.len, front = i === 0, rear = i === n - 1;
     const W = 2.55, hw = W / 2, H = old ? 3.05 : 2.95, SKIRT = old ? 0.42 : 0.32, BELT = old ? 1.36 : 1.05, EAVE = old ? 2.66 : 2.45, R = 0.5;
     const paint = [], rest = [], c = new THREE.Color();
     const box = (to, sx, sy, sz, x, y, z, hex) => this.vbox(to, sx, sy, sz, x, y, z, hex);
@@ -503,32 +504,15 @@ const Render = {
         box(rest, 0.06, 0.06, 0.32, L / 2 - 0.05, 2.35, z * (hw + 0.14), DARK);
         box(rest, 0.08, 0.36, 0.06, L / 2 - 0.05, 2.15, z * (hw + 0.3), DARK);
       }
-    } else if (front && look !== 'sor') {
-      // the glass up into the roof with the display behind it at the top, and a black mask round the lamps below
-      // (the Urbanway's glass stopping under a band in the paint; the Hess's framed in black all round, as a tram's)
-      const top = look === 'urbanway' ? EAVE + 0.2 : H - 0.06, bot = look === 'hess' ? 0.62 : 0.74;
-      if (look === 'hess') box(rest, 0.03, top - bot + 0.12, W - 0.06, L / 2 + 0.005, (top + bot) / 2, 0, DARK);
-      else if (look === 'citaro') box(rest, 0.03, top - bot + 0.06, W - 0.12, L / 2 + 0.005, (top + bot) / 2, 0, DARK);
+    } else if (front) {
+      // the glass up under a band in the paint with the display behind it at the top, and a black mask round the
+      // lamps below
+      const top = EAVE + 0.2, bot = 0.74;
       box(rest, 0.04, top - bot, W - 0.2, L / 2 + 0.015, (top + bot) / 2, 0, GLASS);
       box(rest, 0.05, 0.3, W - 0.24, L / 2 + 0.03, top - 0.2, 0, DARK);
       box(rest, 0.05, 0.2, W - 0.6, L / 2 + 0.045, top - 0.2, 0, AMBER);
       box(rest, 0.05, bot - SKIRT, W - 0.04, L / 2 + 0.02, (SKIRT + bot) / 2, 0, DARK);
       for (const z of [-1, 1]) box(rest, 0.05, 0.1, 0.5, L / 2 + 0.05, bot - 0.2, z * (hw - 0.35), LAMP);
-      if (look === 'citaro') {
-        for (const z of [-1, 1]) box(rest, 0.05, 0.09, 0.3, L / 2 + 0.05, bot - 0.08, z * (hw - 0.2), LAMP);
-        rest.push(this.vcolor(new THREE.CylinderGeometry(0.1, 0.1, 0.03, 16).rotateZ(Math.PI / 2).translate(L / 2 + 0.05, bot - 0.24, 0), 0xc8ccd0));
-        box(rest, 0.03, 0.05, W - 0.5, L / 2 + 0.045, SKIRT + 0.12, 0, 0x9aa0a6);
-      }
-      for (const z of [-1, 1]) {
-        box(rest, 0.06, 0.06, 0.32, L / 2 - 0.05, 2.2, z * (hw + 0.14), DARK);
-        box(rest, 0.08, 0.36, 0.06, L / 2 - 0.05, 2.0, z * (hw + 0.3), DARK);
-      }
-    } else if (front) {
-      // windscreen down to the bumper, destination display over it, headlights, mirrors on stalks
-      box(rest, 0.04, EAVE + 0.15 - 0.72, W - 0.2, L / 2 + 0.01, (0.72 + EAVE + 0.15) / 2, 0, GLASS);
-      box(rest, 0.05, 0.24, W - 0.5, L / 2 + 0.03, EAVE + 0.29, 0, AMBER);
-      box(rest, 0.06, 0.2, W, L / 2 + 0.02, SKIRT + 0.1, 0, DARK);             // bumper
-      for (const z of [-hw + 0.3, hw - 0.3]) box(rest, 0.05, 0.12, 0.4, L / 2 + 0.03, 0.62, z, LAMP);
       for (const z of [-1, 1]) {
         box(rest, 0.06, 0.06, 0.32, L / 2 - 0.05, 2.2, z * (hw + 0.14), DARK);
         box(rest, 0.08, 0.36, 0.06, L / 2 - 0.05, 2.0, z * (hw + 0.3), DARK);
@@ -542,14 +526,11 @@ const Render = {
       box(rest, 0.07, 0.18, W, -L / 2 - 0.03, SKIRT + 0.07, 0, DARK);
       box(rest, 0.05, 0.2, 0.8, -L / 2 - 0.02, EAVE + 0.2, 0, AMBER);
     } else if (rear) {
-      // the engine at the back: a small rear window high up, the grille, tail lights (an Urbanway's or a Citaro's
-      // engine stands in a tower in the left corner: the rear window only on the right, the last side window on the
-      // left shut)
-      if (look === 'urbanway' || look === 'citaro') {
-        box(rest, 0.04, 0.7, hw - 0.3, -L / 2 - 0.01, EAVE - 0.4, hw / 2, GLASS);
-        box(paint, 1.4, EAVE - BELT - 0.02, 0.03, -L / 2 + 0.75, (BELT + EAVE) / 2, -hw - 0.005);
-        box(paint, 0.03, EAVE - BELT - 0.02, hw - 0.05, -L / 2 - 0.005, (BELT + EAVE) / 2, -hw / 2 - 0.02);
-      } else box(rest, 0.04, 0.7, W - 0.5, -L / 2 - 0.01, EAVE - 0.4, 0, T.mode === 'bus' && !T.electric ? GLASS : 0x2a3440);
+      // the engine at the back, standing in a tower in the left corner: a small rear window high up on the right
+      // only, the last side window on the left shut; the grille, tail lights
+      box(rest, 0.04, 0.7, hw - 0.3, -L / 2 - 0.01, EAVE - 0.4, hw / 2, GLASS);
+      box(paint, 1.4, EAVE - BELT - 0.02, 0.03, -L / 2 + 0.75, (BELT + EAVE) / 2, -hw - 0.005);
+      box(paint, 0.03, EAVE - BELT - 0.02, hw - 0.05, -L / 2 - 0.005, (BELT + EAVE) / 2, -hw / 2 - 0.02);
       box(rest, 0.04, 0.5, W - 0.6, -L / 2 - 0.01, 0.75, 0, DARK);
       for (const z of [-hw + 0.15, hw - 0.15]) box(rest, 0.05, 0.6, 0.18, -L / 2 - 0.02, 1.15, z, 0xd8282b);
       box(rest, 0.05, 0.24, W - 0.8, -L / 2 - 0.02, EAVE + 0.29, 0, AMBER);   // (the line's number at the back)
@@ -587,13 +568,11 @@ const Render = {
       box(rest, 1.22, EAVE - SKIRT - 0.12, 0.04, x, (SKIRT + EAVE) / 2 - 0.02, hw + 0.02, 0x4a5d6e);
       box(rest, 0.05, EAVE - SKIRT - 0.12, 0.05, x, (SKIRT + EAVE) / 2 - 0.02, hw + 0.03, 0x8a9199);
     }
-    // what's on the roof: air conditioning (the newer ones; the old ones have hatches to open, the Hess has its
-    // fairing), the batteries (an electric bus), the traction gear (a trolleybus)
+    // what's on the roof: air conditioning (the newer ones; the old ones have hatches to open), the traction gear (a
+    // trolleybus)
     const gear = T.mode === 'trolley' && rear ? -L / 2 + this.POLE_BASE + 0.6 : -Infinity;
     if (old) { for (const x of [L / 4, -L / 4]) if (x - 0.4 > gear) box(rest, 0.75, 0.07, 0.75, x, H + 0.035, 0, 0xcfd0cc); }
-    else if (look === 'hess') { if (!rear) box(rest, L - 1.0, 0.4, 2.15, 0, H + 0.2, 0, 0xdedfdc); }
     else if (front) box(rest, 2.2, 0.28, 1.7, L / 2 - 3.4, H + 0.14, 0, 0xdedfdc);
-    if (T.electric) for (const x of front ? [-0.4, -3.2] : [L / 2 - 2.4]) box(rest, 2.6, 0.34, 2.0, x, H + 0.17, 0, 0xcfd2d4);
     if (T.mode === 'trolley' && rear) {
       // (the gear's cover from the poles' base back towards the end; the base 5 m from the back)
       const base = -L / 2 + this.POLE_BASE;
@@ -608,6 +587,244 @@ const Render = {
     const res = { paint: this.vmerge(paint), rest: this.vmerge(rest), L };
     cache.set(k, res);
     return res;
+  },
+
+  // the low-floor bodies of today, each as its maker shapes it (T.look): belt, eave: the side windows' sill and top;
+  // H: the roof; rf, rb: how round the front and back corners are; bow: how far the middle of the front stands out
+  // ahead of its corners; frame: the doors' frames
+  //   sorNB: SOR's NB City (and Škoda's trolleybuses in its body): the windscreen down low, the destination in a
+  //     black box over it, square lamps in the corners and the grille between
+  //   sorBN: SOR's BN midibus: an upright front, the windscreen over twin lamps and a grille, a deep bumper
+  //   sorNS: SOR's NS: the glass down to a point in the middle of the front, an LED line along its edge
+  //   citaro: the Citaro C2: the windscreen up into the roof, the face under it in the paint, the lamps swept up
+  //     into the corners, the star between
+  //   urbino: the fourth Urbino: all glass up to the roof, a black smile across under it with the lamps in its ends
+  //   hess: the Swisstrolley and the lighTram: a tram's rounded glass front and a faired roof the whole length
+  BUS_LOOKS: {
+    sorNB: { belt: 1.1, eave: 2.46, H: 2.98, rf: 0.26, rb: 0.2, bow: 0.05, frame: 0x8a9199 },
+    sorBN: { belt: 1.16, eave: 2.42, H: 2.92, rf: 0.3, rb: 0.24, bow: 0.03, frame: 0x8a9199 },
+    sorNS: { belt: 1.04, eave: 2.54, H: 2.98, rf: 0.3, rb: 0.24, bow: 0.08, frame: 0x24282c },
+    citaro: { belt: 1.12, eave: 2.5, H: 2.98, rf: 0.3, rb: 0.22, bow: 0.1, frame: 0x24282c },
+    urbino: { belt: 1.06, eave: 2.6, H: 2.98, rf: 0.32, rb: 0.24, bow: 0.1, frame: 0x24282c },
+    hess: { belt: 0.98, eave: 2.6, H: 2.95, rf: 0.45, rb: 0.36, bow: 0.18, frame: 0x24282c },
+  },
+  lowFloorGeo(T, i, look) {
+    const P = this.BUS_LOOKS[look], n = T.sections, L = T.secs ? T.secs[i] : T.len, front = i === 0, rear = i === n - 1;
+    const W = 2.55, hw = W / 2, SKIRT = 0.32, BELT = P.belt, EAVE = P.eave, H = P.H, ROOFE = H - 0.16, R = 0.5;
+    const diesel = T.mode === 'bus' && !T.electric, tower = diesel && (look === 'citaro' || look === 'sorNB');
+    const paint = [], rest = [];
+    const box = (to, sx, sy, sz, x, y, z, hex) => this.vbox(to, sx, sy, sz, x, y, z, hex);
+    const GLASS = 0x1d2530, ROOF = 0xe9ebe8, DARK = 0x2a2a2a, BLACK = 0x15181b, TYRE = 0x161616, HUB = 0x9a9a9a;
+    const AMBER = 0xffb02e, LAMP = 0xfff3c4, RED = 0xc8202a, SILVER = 0xc4c8cc;
+    // the outline in plan: the sides straight, the ends (each [set back from the end, out from the middle as a share
+    // of the half width], from the side round to the middle) rounded at the corners as the model's are, and the
+    // front bowed; an end against the bellows square
+    const prof = (r, bow) => {
+      const k = 1 - r / hw, s = (u) => bow * u * u + (u > k ? r * (1 - Math.sqrt(Math.max(0, 1 - ((u - k) * hw / r) ** 2))) : 0);
+      return [0.2, 0.45, 0.7 * k, k, ...[0.35, 0.6, 0.8, 0.93].map((a) => k + (1 - k) * a), 1].map((u) => [s(u), u]).reverse();
+    };
+    const fe = front ? prof(P.rf, P.bow) : [[0, 1]], be = rear ? prof(P.rb, 0.03) : [[0, 1]];
+    const ol = (inset, pf = 0, pb = 0) => this.vplan(L, hw, fe, be, inset, front ? pf : 0, rear ? pb : 0);
+    // the body in layers: tucked in at the bottom, the panels in the paint, the window band (glazed flush, black),
+    // the band over the windows, the roof's edge rounded down to it all round
+    this.vloft(paint, ol(0.05), SKIRT, ol(0), SKIRT + 0.12);
+    this.vloft(paint, ol(0), SKIRT + 0.12, ol(0), BELT);
+    this.vloft(rest, ol(0), BELT, ol(0), EAVE, GLASS);
+    this.vloft(paint, ol(0), EAVE, ol(0), ROOFE);
+    this.vloft(paint, ol(0), ROOFE, ol(0.12, 0.12, 0.1), H);
+    box(rest, L - 0.6, 0.02, W - 0.4, 0, H + 0.01, 0, ROOF);
+    box(rest, L - 0.4, 0.2, W - 0.3, 0, SKIRT - 0.1, 0, DARK);                 // (underneath, between the wheels)
+    // a piece laid on an end of the body, round its outline (end: 'f' or 'r'): across it from q0 to q1 (q: -1 at the
+    // left side, the driver's, 1 at the right; beyond ±1 on back along the side), between the heights y0 and y1
+    // (numbers, or functions of q), d out from the body
+    const strip = (to, end, q0, q1, y0, y1, hex, d) => {
+      const pr = (end === 'f' ? fe : be).slice().reverse(), sx = end === 'f' ? 1 : -1, E = 0.9, h = hw + d, last = pr[pr.length - 1][0];
+      const half = pr.map(([s, u]) => [sx * (L / 2 + d - s), h * u, u]);
+      const pts = [[sx * (L / 2 - E), -h, -(1 + (E - last) / hw)]];
+      for (let j = half.length - 1; j >= 0; j--) pts.push([half[j][0], -half[j][1], -half[j][2]]);
+      for (const p of half) pts.push(p);
+      pts.push([sx * (L / 2 - E), h, 1 + (E - last) / hw]);
+      // (finer, so that the heights can curve; then cut to q0..q1)
+      const fine = [];
+      for (let j = 0; j < pts.length - 1; j++) {
+        const a = pts[j], b = pts[j + 1], m = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.1));
+        for (let t = 0; t < m; t++) fine.push(a.map((v, c) => v + (b[c] - v) * t / m));
+      }
+      fine.push(pts[pts.length - 1]);
+      const cut = [];
+      for (let j = 0; j < fine.length - 1; j++) {
+        const a = fine[j], b = fine[j + 1];
+        if (b[2] < q0 || a[2] > q1) continue;
+        const at = (q) => a.map((v, c) => v + (b[c] - v) * (q - a[2]) / ((b[2] - a[2]) || 1));
+        if (!cut.length) cut.push(a[2] < q0 ? at(q0) : a);
+        cut.push(b[2] > q1 ? at(q1) : b);
+      }
+      const fy = (f, q) => (typeof f === 'function' ? f(q) : f), pos = [], nor = [];
+      for (let j = 0; j < cut.length - 1; j++) {
+        const a = cut[j], b = cut[j + 1], dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz);
+        if (l < 1e-6) continue;
+        let nx = dz / l, nz = -dx / l;
+        if (nx * ((a[0] + b[0]) / 2 - sx * (L / 2 - 1.5)) + nz * (a[1] + b[1]) / 2 < 0) { nx = -nx; nz = -nz; }
+        const a0 = fy(y0, a[2]), b0 = fy(y0, b[2]), a1 = Math.max(a0, fy(y1, a[2])), b1 = Math.max(b0, fy(y1, b[2]));
+        // (two triangles, turned to face outwards)
+        const A = [a[0], a0, a[1]], B = [b[0], b0, b[1]], C = [b[0], b1, b[1]], D = [a[0], a1, a[1]];
+        const ux = B[0] - A[0], uz = B[2] - A[2], vy = C[1] - B[1];
+        const tris = (-uz * vy) * nx + (ux * vy) * nz >= 0 ? [A, B, C, A, C, D] : [A, C, B, A, D, C];
+        for (const p of tris) { pos.push(...p); nor.push(nx, 0, nz); }
+      }
+      if (!pos.length) return;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      if (hex !== undefined) this.vcolor(g, hex);
+      to.push(g);
+    };
+    const both = (to, end, q0, q1, y0, y1, hex, d) => { strip(to, end, q0, q1, y0, y1, hex, d); strip(to, end, -q1, -q0, y0, y1, hex, d); };
+    const F = (...a) => strip(rest, 'f', ...a), B2 = (...a) => strip(rest, 'r', ...a);
+    const up = (a, b, lo, hi) => (q) => lo + (hi - lo) * clamp((Math.abs(q) - a) / (b - a), 0, 1);   // (rising outwards)
+    // the side windows: flush, black between them; on the left at the back of a diesel Citaro or NB the engine's
+    // tower in the paint, where the last windows would be
+    const np = Math.max(1, Math.round(L / 1.55));
+    for (let j = 1; j < np; j++) for (const z of [-hw, hw]) box(rest, 0.07, EAVE - BELT, 0.02, -L / 2 + j * L / np, (BELT + EAVE) / 2, z, BLACK);
+    if (rear && tower) {
+      box(paint, 1.5 - P.rb, EAVE - BELT + 0.01, 0.02, -L / 2 + P.rb + (1.5 - P.rb) / 2 + 0.02, (BELT + EAVE) / 2, -hw - 0.004);
+      strip(paint, 'r', -1.6, 0, BELT - 0.005, EAVE + 0.005, undefined, 0.006);
+    }
+    if (front) {
+      const sm = fe[0][0];
+      // mirrors hanging forward from the top of the front corners, on arms
+      for (const z of [-1, 1]) {
+        box(rest, 0.5, 0.05, 0.05, L / 2 - sm + 0.18, ROOFE - 0.25, z * (hw - 0.02), DARK);
+        box(rest, 0.05, 0.05, 0.3, L / 2 - sm + 0.42, ROOFE - 0.25, z * (hw + 0.12), DARK);
+        box(rest, 0.07, 0.42, 0.2, L / 2 - sm + 0.42, ROOFE - 0.5, z * (hw + 0.26), DARK);
+      }
+      if (look === 'sorNB') {
+        F(-1.16, 1.16, 0.84, EAVE, GLASS, 0.01);                              // the windscreen, wrapping round
+        F(-0.99, 0.99, 0.78, 0.86, BLACK, 0.012);
+        F(-1.1, 1.1, EAVE + 0.01, ROOFE - 0.02, BLACK, 0.01);                 // the destination in its black box
+        F(-0.66, 0.66, EAVE + 0.06, ROOFE - 0.08, AMBER, 0.016);
+        both(rest, 'f', 0.6, 1.08, 0.42, 0.68, BLACK, 0.012);                // the lamps in the corners
+        both(rest, 'f', 0.66, 0.86, 0.48, 0.62, LAMP, 0.016);
+        both(rest, 'f', 0.9, 1.04, 0.48, 0.62, AMBER, 0.016);
+        F(-0.42, 0.42, 0.48, 0.64, 0x3a3e42, 0.012);                          // the grille, the badge over it
+        for (const y of [0.52, 0.57]) F(-0.38, 0.38, y, y + 0.02, 0x6a7076, 0.014);
+        F(-0.14, 0.14, 0.68, 0.74, SILVER, 0.014);
+        F(-1.12, 1.12, SKIRT, SKIRT + 0.2, DARK, 0.04);                       // bumper
+      } else if (look === 'sorBN') {
+        F(-1.0, 1.0, 0.95, EAVE - 0.02, GLASS, 0.01);
+        both(rest, 'f', 0.99, 1.16, BELT, EAVE - 0.02, GLASS, 0.01);
+        F(-1.12, 1.12, EAVE + 0.02, ROOFE - 0.04, BLACK, 0.012);
+        F(-0.7, 0.7, EAVE + 0.07, ROOFE - 0.09, AMBER, 0.016);
+        both(rest, 'f', 0.62, 1.02, 0.54, 0.78, BLACK, 0.012);               // twin lamps a side
+        both(rest, 'f', 0.67, 0.8, 0.59, 0.73, LAMP, 0.016);
+        both(rest, 'f', 0.84, 0.97, 0.59, 0.73, LAMP, 0.016);
+        F(-0.5, 0.5, 0.56, 0.78, 0x3a3e42, 0.012);
+        for (const y of [0.6, 0.66, 0.72]) F(-0.46, 0.46, y, y + 0.025, 0x8a9096, 0.015);
+        F(-1.14, 1.14, SKIRT, SKIRT + 0.26, DARK, 0.045);
+      } else if (look === 'sorNS') {
+        const edge = (q) => 0.66 + 0.4 * Math.min(1, Math.abs(q));
+        F(-1.16, 1.16, edge, ROOFE - 0.02, GLASS, 0.01);                       // the glass down to a point
+        F(-1.02, 1.02, (q) => edge(q) - 0.05, edge, 0xf2f6ff, 0.013);         // the LED line along its edge
+        both(rest, 'f', 0.7, 1.06, 0.46, 0.6, BLACK, 0.012);
+        both(rest, 'f', 0.76, 1.0, 0.5, 0.56, LAMP, 0.016);
+        F(-0.82, 0.82, ROOFE - 0.38, ROOFE - 0.08, BLACK, 0.016);
+        F(-0.62, 0.62, ROOFE - 0.34, ROOFE - 0.12, AMBER, 0.02);
+        F(-0.16, 0.16, 0.5, 0.56, SILVER, 0.014);
+        F(-1.12, 1.12, SKIRT, SKIRT + 0.16, BLACK, 0.035);
+      } else if (look === 'citaro') {
+        F(-1.16, 1.16, (q) => 0.98 + 0.1 * q * q, ROOFE - 0.03, GLASS, 0.01); // up into the roof, the display behind
+        F(-0.85, 0.85, ROOFE - 0.38, ROOFE - 0.08, BLACK, 0.016);
+        F(-0.62, 0.62, ROOFE - 0.34, ROOFE - 0.12, AMBER, 0.02);
+        both(rest, 'f', 0.5, 1.12, 0.58, up(0.5, 1.05, 0.72, 0.92), BLACK, 0.013);   // the lamps, swept up the corners
+        both(rest, 'f', 0.6, 0.86, 0.62, up(0.6, 0.86, 0.72, 0.8), LAMP, 0.017);
+        both(rest, 'f', 0.92, 1.08, up(0.92, 1.08, 0.72, 0.8), up(0.92, 1.08, 0.8, 0.88), AMBER, 0.017);
+        F(-0.4, 0.4, 0.6, 0.68, BLACK, 0.013);                                // the grille, the star over it
+        rest.push(this.vcolor(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 18).rotateZ(Math.PI / 2).translate(L / 2 + 0.02, 0.83, 0), SILVER));
+        rest.push(this.vcolor(new THREE.CylinderGeometry(0.075, 0.075, 0.03, 18).rotateZ(Math.PI / 2).translate(L / 2 + 0.03, 0.83, 0), 0x5a6068));
+        F(-1.12, 1.12, SKIRT, SKIRT + 0.24, DARK, 0.035);
+        F(-0.8, 0.8, SKIRT + 0.1, SKIRT + 0.14, 0x9aa0a6, 0.04);
+      } else if (look === 'urbino') {
+        F(-1.16, 1.16, 0.98, ROOFE - 0.02, GLASS, 0.01);                       // all glass up to the roof
+        F(-1.16, 1.16, (q) => 0.5 + 0.34 * q * q, 0.99, BLACK, 0.01);         // the black smile under it
+        both(rest, 'f', 0.62, 0.95, up(0.62, 0.95, 0.76, 0.82), up(0.62, 0.95, 0.88, 0.94), LAMP, 0.014);
+        both(rest, 'f', 0.48, 1.02, 0.95, 0.975, 0xf2f6ff, 0.014);            // (the daytime lights over them)
+        F(-0.82, 0.82, ROOFE - 0.38, ROOFE - 0.08, BLACK, 0.016);
+        F(-0.62, 0.62, ROOFE - 0.34, ROOFE - 0.12, AMBER, 0.02);
+        F(-0.18, 0.18, 0.62, 0.67, SILVER, 0.014);
+        F(-1.12, 1.12, SKIRT, SKIRT + 0.13, BLACK, 0.03);
+      } else if (look === 'hess') {
+        F(-1.18, 1.18, 0.76, H - 0.02, GLASS, 0.01);                          // a tram's glass front, framed in black
+        F(-1.18, 1.18, 0.7, 0.77, BLACK, 0.01);
+        both(rest, 'f', 0.56, 1.16, 0.46, up(0.56, 1.1, 0.6, 0.68), BLACK, 0.012);   // the chin in the paint, the lamps in it
+        both(rest, 'f', 0.64, 0.94, 0.5, 0.6, LAMP, 0.016);
+        both(rest, 'f', 0.98, 1.1, 0.5, 0.6, AMBER, 0.016);
+        F(-0.3, 0.3, 0.52, 0.56, SILVER, 0.014);
+        F(-0.75, 0.75, H - 0.42, H - 0.14, BLACK, 0.016);
+        F(-0.58, 0.58, H - 0.38, H - 0.18, AMBER, 0.02);
+        F(-1.12, 1.12, SKIRT, SKIRT + 0.1, BLACK, 0.02);
+      }
+    } else box(paint, 0.04, H - SKIRT - 0.3, W - 0.1, L / 2 + 0.01, (SKIRT + H) / 2, 0);
+    if (rear) {
+      // the back: the window band shut in the paint, a window in it (on the right of an engine's tower; a blind
+      // panel on a battery bus), the tail lights up the corners, the engine's grille, the bumper, the line's number
+      strip(paint, 'r', -1.3, 1.3, BELT - 0.01, EAVE + 0.01, undefined, 0.006);
+      if (look === 'urbino' || look === 'sorNS') B2(-0.98, 0.98, 0.95, EAVE - 0.02, BLACK, 0.012);
+      else if (tower) B2(0.06, 0.9, 1.6, EAVE - 0.06, GLASS, 0.012);
+      else B2(-0.86, 0.86, look === 'hess' ? 1.2 : 1.35, EAVE - 0.06, T.electric ? 0x2a3440 : GLASS, 0.012);
+      both(rest, 'r', 0.86, 1.14, 0.72, look === 'urbino' ? 1.95 : 1.6, RED, 0.016);
+      if (diesel) B2(-0.6, 0.6, 0.58, 1.22, DARK, 0.012);
+      B2(-1.1, 1.1, SKIRT, SKIRT + 0.22, DARK, 0.032);
+      B2(tower ? 0.25 : -0.3, tower ? 0.75 : 0.3, EAVE - 0.3, EAVE - 0.12, AMBER, 0.018);
+    } else box(paint, 0.04, H - SKIRT - 0.3, W - 0.1, -L / 2 - 0.01, (SKIRT + H) / 2, 0);
+    // axles: on a solo bus 2.7 m behind the front and 3.2 m ahead of the back; an articulated one has its middle
+    // axle under the front section's back end and the driven one under the rear section (and a section between,
+    // its own under its back half)
+    const axles = n === 1 ? [L / 2 - 2.7, -L / 2 + 3.2] : front ? [L / 2 - 2.7, -L / 2 + 2.0] : rear ? [-L / 2 + 2.6] : [-L / 2 + 2.4];
+    for (const x of axles) for (const z of [-1, 1]) {
+      box(rest, 1.3, 0.62, 0.04, x, SKIRT + 0.3, z * (hw + 0.005), BLACK);    // the arch round it
+      rest.push(this.vcolor(new THREE.CylinderGeometry(R, R, 0.3, 14).rotateX(Math.PI / 2).translate(x, R, z * (hw - 0.13)), TYRE));
+      rest.push(this.vcolor(new THREE.CylinderGeometry(0.24, 0.24, 0.31, 10).rotateX(Math.PI / 2).translate(x, R, z * (hw - 0.13)), HUB));
+    }
+    // doors on the kerb side (+z), double, glazed nearly to the floor: the first beside the driver (just behind the
+    // rounded corner), the rest spread over the floor between the axles and behind the back one
+    const sm = front ? fe[0][0] : 0;
+    const doors = n === 1 ? (T.doors === 2 ? [L / 2 - 1.0, -L / 2 + 1.6] : [L / 2 - 1.0, 0.2, -L / 2 + 1.4])
+      : front ? [L / 2 - 1.0, -0.6] : rear ? [L / 2 - 1.6, -L / 2 + 1.2] : [L / 2 - 1.4, -L / 2 + 0.9];
+    const top = Math.min(EAVE, 2.5);
+    doors.forEach((x0, j) => {
+      const x = front && j === 0 ? Math.min(x0, L / 2 - sm - 0.72) : x0;
+      box(rest, 1.36, top - SKIRT, 0.03, x, (SKIRT + top) / 2, hw + 0.01, P.frame);
+      box(rest, 1.22, top - SKIRT - 0.14, 0.04, x, (SKIRT + top) / 2 - 0.02, hw + 0.02, 0x3d4d5c);
+      box(rest, 0.05, top - SKIRT - 0.14, 0.05, x, (SKIRT + top) / 2 - 0.02, hw + 0.03, P.frame);
+    });
+    // what's on the roof, each in a fairing with its edges cut back: air conditioning; the batteries (an electric
+    // bus: an Urbino's in white over the front, an NS's in the paint the most of its length); the traction gear (a
+    // trolleybus); on a Hess the whole roof faired over, as a tram's
+    const pod = (to, x0, x1, w, ht, hex, y = H) => this.vloft(to, [[x1, w / 2], [x1, -w / 2], [x0, -w / 2], [x0, w / 2]], y,
+      [[x1 - 0.2, w / 2 - 0.14], [x1 - 0.2, -w / 2 + 0.14], [x0 + 0.2, -w / 2 + 0.14], [x0 + 0.2, w / 2 - 0.14]], y + ht, hex);
+    if (look === 'hess') {
+      const a = ol(0.1, 0.25, 0.25), b = ol(0.3, 0.7, 0.6);
+      this.vloft(paint, a, H - 0.04, b, H + 0.4);
+      box(rest, L - (front ? 1.5 : 0.2) - (rear ? 1.3 : 0.2), 0.02, 1.7, (front ? -0.65 : 0) + (rear ? 0.55 : 0), H + 0.41, 0, ROOF);
+    } else if (T.electric && look === 'sorNS') {
+      if (front) pod(paint, -L / 2 + 2.2, L / 2 - 0.9, 2.3, 0.4);
+    } else if (T.electric) {
+      if (front) pod(rest, L / 2 - (n === 1 ? 7.2 : 6.6), L / 2 - 1.1, 2.2, 0.38, 0xe6e8e6);
+      else pod(rest, -L / 2 + 0.6, L / 2 - 1.8, 2.2, 0.38, 0xe6e8e6);
+    } else if (front) pod(rest, L / 2 - 5.4, L / 2 - 2.6, 1.8, 0.26, 0xdedfdc);
+    if (T.mode === 'trolley' && rear) {
+      // (the gear's cover from the poles' base back towards the end, the base 5 m from the back; on a Hess under
+      // its fairing)
+      const base = -L / 2 + this.POLE_BASE;
+      if (look !== 'hess') pod(rest, -L / 2 + 0.5, base + 0.3, 2.1, 0.42, 0xd6d8d6);
+      box(rest, 0.6, 0.15, 1.2, base, 3.43, 0, DARK);
+    }
+    // the bellows ahead of a section behind the first, closing the gap to the one in front
+    if (!front) {
+      const gap = (T.len - T.secs.reduce((a, b) => a + b, 0)) / (n - 1);
+      box(rest, gap + 0.3, H - 0.5, W - 0.15, L / 2 + gap / 2, (0.5 + H) / 2, 0, 0x333333);
+    }
+    return { paint: this.vmerge(paint), rest: this.vmerge(rest), L };
   },
 
   // a tram's sections: their lengths (as built, or the length shared out evenly) and the gap between two

@@ -13,7 +13,7 @@ const MODES = {
 const VEHICLES = {
   // (real models, as they run in Slovak, Czech and Swiss towns: their length, doors and sections as built; secs = each
   // section's length, the rest of len is the bellows or couplings between them)
-  midi:  { mode: 'bus', name: 'SOR BN 9.5 midibus', cap: 45, len: 9.5, sections: 1, vmax: 50, acc: 1.1, cost: 35000, perKm: 0.55, perDay: 45, doors: 2, comfort: 0,
+  midi:  { mode: 'bus', name: 'SOR BN 9.5 midibus', look: 'sorBN', cap: 45, len: 9.5, sections: 1, vmax: 50, acc: 1.1, cost: 35000, perKm: 0.55, perDay: 45, doors: 2, comfort: 0,
            desc: 'Small and cheap, 9.5 m long. Fine for quiet routes and narrow old-town streets.' },
   karosa: { mode: 'bus', name: 'Karosa B 732', look: 'karosa', high: true, cap: 95, len: 11, sections: 1, vmax: 50, acc: 0.8, cost: 18000, perKm: 0.85, perDay: 70, doors: 3, comfort: -5,
            desc: 'The boxy Czechoslovak classic from Vysoké Mýto, bought second-hand: very cheap, but thirsty, with steps up at every door and a rattle over the cobbles.' },
@@ -23,8 +23,10 @@ const VEHICLES = {
            desc: 'Karosa\'s heir, still built in Vysoké Mýto: a 12 m low-floor diesel, a little roomier, thriftier and smoother than the SOR.' },
   citaro: { mode: 'bus', name: 'Mercedes-Benz Citaro', look: 'citaro', cap: 100, len: 12.1, sections: 1, vmax: 50, acc: 1.1, cost: 62000, perKm: 0.72, perDay: 58, doors: 3, comfort: 3,
            desc: 'The bus of half of Europe, in Košice, Bern, Lausanne, Innsbruck and Prague alike: dearer than the Czech and Slovak ones, but roomy, smooth and frugal.' },
-  ebus:  { mode: 'bus', name: 'SOR NS 12 Electric', electric: true, cap: 80, len: 12, sections: 1, vmax: 50, acc: 1.2, cost: 90000, perKm: 0.25, perDay: 55, doors: 3, comfort: 4,
+  ebus:  { mode: 'bus', name: 'SOR NS 12 Electric', look: 'sorNS', electric: true, cap: 80, len: 12, sections: 1, vmax: 50, acc: 1.2, cost: 90000, perKm: 0.25, perDay: 55, doors: 3, comfort: 4,
            desc: '12 m battery bus: quiet and smooth, needs no wires. Dear to buy, cheap to run; the batteries on the roof take a little room inside.' },
+  urbino12: { mode: 'bus', name: 'Solaris Urbino 12 electric', look: 'urbino', electric: true, cap: 85, len: 12, sections: 1, vmax: 50, acc: 1.2, cost: 95000, perKm: 0.25, perDay: 55, doors: 3, comfort: 4,
+           desc: 'The 12 m battery Urbino from Poland: quiet and smooth with no wires overhead, a little roomier than the SOR. Dear to buy, cheap to run.' },
   ikarus: { mode: 'bus', name: 'Ikarus 280', look: 'ikarus', high: true, cap: 150, len: 16.5, sections: 2, secs: [9.9, 5.9], vmax: 50, acc: 0.7, cost: 28000, perKm: 1.15, perDay: 95, doors: 4, comfort: -6,
            desc: 'The Hungarian articulated "accordion" that carried Slovak towns for decades: cheap second-hand and roomy, but slow to fill and empty up its steps.' },
   b941:  { mode: 'bus', name: 'Karosa B 941', look: 'karosa9', high: true, cap: 160, len: 17.4, sections: 2, secs: [10.5, 6.3], vmax: 50, acc: 0.75, cost: 32000, perKm: 1.05, perDay: 90, doors: 4, comfort: -5,
