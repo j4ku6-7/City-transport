@@ -132,7 +132,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk   # or copy the APK to 
 `android/local.properties` says where the SDK is (`sdk.dir=/home/you/Android/Sdk`), or set `ANDROID_HOME`. The APK is signed with the debug key: fine to install yourself, not for the Play Store.
 
 ## iPhone and iPad
-The game runs on an iPhone or iPad as a web app, from **https://j4ku6-7.github.io/City-transport/** (GitHub Pages, from this repository's `desktop` branch). Open it in Safari, then Share → **Add to Home Screen**: it starts full screen from its own icon and keeps its saves. Served from a web address, `sw.js` keeps the game's files, so it plays offline too: every city once it has been played online. (A native iOS app would need Xcode on a Mac.)
+The game runs on an iPhone or iPad as a web app, from **https://j4ku6-7.github.io/City-transport/** (GitHub Pages, from this repository's `desktop` branch). Open it in Safari, then Share → **Add to Home Screen**: it starts full screen from its own icon. The icon's app keeps its saves apart from Safari's, so play from the icon. Served from a web address, `sw.js` keeps the game's files, so it plays offline too: every city once it has been played online from the icon. (A native iOS app would need Xcode on a Mac.)
 
 ## Development
 `node tools/sim.js [city] [days]` runs the simulation without a browser: it builds a few lines automatically and prints each day's trips, riders and money.
