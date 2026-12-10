@@ -565,14 +565,16 @@ def refresh_rails(key):
 
 
 # a bridge's build, from OSM's bridge:structure (on the bridge's outline, man_made=bridge, or on the way itself):
-# what the game builds under the deck
-BRIDGE_KINDS = {"beam": 1, "girder": 1, "humpback": 1, "simple-suspension": 1, "arch": 2, "truss": 3, "cable-stayed": 4,
+# what the game builds under the deck (6: a humpback, an old stone bridge of a few arches)
+BRIDGE_KINDS = {"beam": 1, "girder": 1, "humpback": 6, "simple-suspension": 1, "arch": 2, "truss": 3, "cable-stayed": 4,
                 "suspension": 5, "floating": 1, "cantilever": 1}
+# and from OSM's bridge=*: a viaduct (a row of spans across a valley) or a covered bridge (a roofed timber one)
+BRIDGE_TYPES = ("viaduct", "covered")
 
 
 def refresh_bridges(key):
     """the bridges' outlines and how each is built (arch, truss, beam ...), for a city already baked:
-    bridges: [[kind, name, ring or line (flat), material]] (kind 0: not known)"""
+    bridges: [[kind, name, ring or line (flat), material, type]] (kind 0: not known; type: viaduct, covered or "")"""
     C = CITIES[key]
     P = Proj(C["bbox"])
     path = os.path.join(ROOT, "data", key + ".js")
@@ -603,12 +605,13 @@ def refresh_bridges(key):
                 time.sleep(10 + 10 * attempt)
         else:
             raise SystemExit("Overpass failed")
-    bridges = []
+    bridges, shapes = [], []
     for el in j["elements"]:
         t = el.get("tags", {})
         kind = BRIDGE_KINDS.get(t.get("bridge:structure", ""), 0)
         name = t.get("name") or t.get("bridge:name") or ""
         mat = t.get("material") or t.get("bridge:material") or ""
+        typ = t.get("bridge") if t.get("bridge") in BRIDGE_TYPES else ""
         if el["type"] == "way":
             rings = [el.get("geometry", [])]
         else:          # (a multipolygon: its outer ways)
@@ -616,14 +619,32 @@ def refresh_bridges(key):
         for r in rings:
             g = [P.xy(p["lat"], p["lon"]) for p in r]
             if len(g) >= 2:
-                bridges.append([kind, name, flat(dp(g, 0.5)), mat])
+                bridges.append([kind, name, flat(dp(g, 0.5)), mat, typ])
+                shapes.append(g)
+    # (a bridge's type is often on the street across it rather than on its outline: an outline the street's middle
+    # lies in is that type too)
+    def inside(g, x, y):
+        c = False
+        for i in range(len(g)):
+            (x1, y1), (x2, y2) = g[i - 1], g[i]
+            if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+                c = not c
+        return c
+    for b, g in zip(bridges, shapes):
+        closed = len(g) >= 4 and math.hypot(g[0][0] - g[-1][0], g[0][1] - g[-1][1]) < 0.5
+        if not b[4] or closed:
+            continue
+        mx, my = g[len(g) // 2] if len(g) % 2 else ((g[len(g) // 2 - 1][0] + g[len(g) // 2][0]) / 2, (g[len(g) // 2 - 1][1] + g[len(g) // 2][1]) / 2)
+        for o, h in zip(bridges, shapes):
+            if not o[4] and len(h) >= 4 and inside(h, mx, my):
+                o[4] = b[4]
     out["bridges"] = bridges
     with open(path, "w") as f:
         f.write(head + "] = ")
         json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
         f.write(";\n")
     known = collections.Counter(b[0] for b in bridges)
-    print(f"  {key}: {len(bridges)} bridges, by kind {dict(known)}", flush=True)
+    print(f"  {key}: {len(bridges)} bridges, by kind {dict(known)}, {sum(1 for b in bridges if b[4])} viaducts or covered", flush=True)
 
 
 def catalog_entry(m):

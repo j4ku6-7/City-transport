@@ -1458,16 +1458,17 @@ const City = {
   },
   // ---------- what the bridges really are ----------
   // From OSM's bridge:structure, on each bridge's outline (or its way): 1 beam (a girder on piers), 2 arch, 3 truss,
-  // 4 cable-stayed, 5 suspension; 0 or none: not known. A deck is the bridge whose outline most of it lies in (or
-  // whose line it runs along). { kind, name, mat, used }
+  // 4 cable-stayed, 5 suspension, 6 humpback (an old stone bridge of a few arches); 0 or none: not known. Its type,
+  // from OSM's bridge=*: 'viaduct' (a row of spans across a valley), 'covered' (a roofed timber bridge) or ''. A deck
+  // is the bridge whose outline most of it lies in (or whose line it runs along). { kind, name, mat, type, used }
   bridgeIndex() {
     if (this._bix) return this._bix;
     const G = 50, grid = new Map(), list = [];
-    for (const [kind, name, f, mat] of this.map.bridges || []) {
+    for (const [kind, name, f, mat, type] of this.map.bridges || []) {
       const P = [];
       for (let i = 0; i < f.length; i += 2) P.push({ x: f[i] / 10, z: f[i + 1] / 10 });
       const n = P.length, closed = n >= 4 && Math.hypot(P[0].x - P[n - 1].x, P[0].z - P[n - 1].z) < 0.5;
-      const b = { kind, name, mat: (mat || '').toLowerCase(), P, closed, used: false };
+      const b = { kind, name, mat: (mat || '').toLowerCase(), type: type || '', P, closed, used: false };
       list.push(b);
       let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
       for (const p of P) { x0 = Math.min(x0, p.x); z0 = Math.min(z0, p.z); x1 = Math.max(x1, p.x); z1 = Math.max(z1, p.z); }
@@ -2018,6 +2019,7 @@ const City = {
     const norm = (pts, i, ends) => {
       if (ends && i === 0 && ends.a) return ends.a;
       if (ends && i === pts.length - 1 && ends.b) return ends.b;
+      if (pts[i].nrm) return pts[i].nrm;                 // (a point laid along a deck: the deck's own)
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
       let dx = b.x - a.x, dz = b.z - a.z; const L = Math.hypot(dx, dz) || 1;
       return [-dz / L, dx / L];
@@ -2444,6 +2446,7 @@ const City = {
     // of a river (not a motorway: those are girders on piers) is an arch: open concrete ribs with posts up to the deck
     // for a wide span, a solid sandstone arch with spandrel walls for a shorter one.
     const ARCH = 0xa6a095, STONE = 0xb7a98f, STONE_RING = 0x9d8f76, CAP = 0xb4afa5, STEELWORK = 0x5c6268, CABLE = 0x3d4146;
+    const TIMBER = 0x7d5c3e, POST = 0x5a4029, TILES = 0x8c4b37, GIRDER = 0x66766d;
     // a straight bar from a to b (points with x, y, z), w thick: a steel member, a cable, a stay
     const bar = (a, b, w, hex) => {
       const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, l = Math.hypot(dx, dy, dz) || 1;
@@ -2503,9 +2506,9 @@ const City = {
     // a deck's edge along points ep at offset o (inw: which way the deck is, 1 to the right, -1 to the left): a
     // fascia beam, a kerb on it and the railing (rails: where it has one, true for all of it or one flag a point); a
     // stone bridge's, a parapet
-    const deckEdge = (ep, o, inw, top, stone, rails = true) => {
+    const deckEdge = (ep, o, inw, top, stone, rails = true, fascia = CONCRETE) => {
       if (stone) { wall(ep, o, top - 1.45, top + 1.0, STONE); flatStrip(ep, Math.min(o, o + inw * 0.45), Math.max(o, o + inw * 0.45), top + 1.0, CAP); return; }
-      wall(ep, o, top - 1.45, top + 0.3, CONCRETE);
+      wall(ep, o, top - 1.45, top + 0.3, fascia);
       flatStrip(ep, Math.min(o, o + inw * 0.4), Math.max(o, o + inw * 0.4), top + 0.3, CAP);
       wall(ep, o + inw * 0.4, top, top + 0.3, CAP);
       for (const [r0, r1] of runsOf(rails, ep.length)) railing(r0 === 0 && r1 === ep.length - 1 ? ep : ep.slice(r0, r1 + 1), o + inw * 0.18, top + 0.3, top + 1.2);
@@ -2517,15 +2520,38 @@ const City = {
       for (const p of P3) push(p.x, p.y + dy, p.z);
       B.I.push(base, base + (up !== down ? 1 : 2), base + (up !== down ? 2 : 1));
     };
-    // where a pier can't stand: on a street, a railway or a tram track below
+    // a strip along the points, across from offset o1 at height y1 to offset o2 at y2 (above the points): a roof's
+    // slope, seen from both sides
+    const slope = (pts, o1, y1, o2, y2, hex) => {
+      col.setHex(hex);
+      const base = B.P.length / 3;
+      for (let f = 0; f < 2; f++) pts.forEach((p, i) => { const [rx, rz] = norm(pts, i); push(p.x + rx * o1, p.y + y1, p.z + rz * o1); push(p.x + rx * o2, p.y + y2, p.z + rz * o2); });
+      const back = base + 2 * pts.length;
+      for (let i = 0; i < pts.length - 1; i++) { const k = base + 2 * i, j = back + 2 * i; B.I.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, j, j + 2, j + 1, j + 1, j + 2, j + 3); }
+    };
+    // a flat polygon standing up (points with x, y, z, in order round it), seen from both sides: a gable
+    const vpoly = (P3, hex) => {
+      col.setHex(hex);
+      for (let f = 0; f < 2; f++) {
+        const base = B.P.length / 3;
+        for (const p of P3) push(p.x, p.y, p.z);
+        for (let i = 1; i < P3.length - 1; i++) B.I.push(base, base + (f ? i + 1 : i), base + (f ? i : i + 1));
+      }
+    };
+    // where a pier can't stand: on a street, a railway or a tram track below. dir: the deck's heading, for an arcade,
+    // whose piers stand beside a street or a track running along under its edge (only one crossing under counts)
     const OB = this.obstacleIndex();
-    const onSomething = (x, z) => {
+    const onSomething = (x, z, dir) => {
+      const across = (ux, uz) => !dir || Math.abs(ux * dir[0] + uz * dir[1]) < 0.87;
       const ne = this.nearestEdge(x, z, 16, (e) => !e.bridge && !e.tunnel);
-      if (ne && ne.d < ne.e.width / 2 + 2) return true;
+      if (ne && ne.d < ne.e.width / 2 + 2) {
+        const p = dir && ne.e.poly.at(ne.s);
+        if (!dir || across(p.dx, p.dz)) return true;
+      }
       for (const sg of OB.grid.get(Math.floor(x / OB.G) * 100000 + Math.floor(z / OB.G)) || []) {
         if (sg.kind !== 'rail' && sg.kind !== 'tram') continue;
-        const ex = sg.bx - sg.ax, ez = sg.bz - sg.az, t = clamp(((x - sg.ax) * ex + (z - sg.az) * ez) / (ex * ex + ez * ez || 1e-9), 0, 1);
-        if (Math.hypot(sg.ax + ex * t - x, sg.az + ez * t - z) < sg.half + 1) return true;
+        const ex = sg.bx - sg.ax, ez = sg.bz - sg.az, el = Math.hypot(ex, ez) || 1e-9, t = clamp(((x - sg.ax) * ex + (z - sg.az) * ez) / (el * el), 0, 1);
+        if (Math.hypot(sg.ax + ex * t - x, sg.az + ez * t - z) < sg.half + 1 && across(ex / el, ez / el)) return true;
       }
       return false;
     };
@@ -2572,25 +2598,106 @@ const City = {
         return base + (crown - lerp(y0, y1, 0.5)) * (masonry ? Math.sqrt(up) : up);
       } };
     };
+    // a row of arches under the deck, with piers between them: an old stone bridge of a few arches over a river (a
+    // humpback), or a viaduct's arcade across a valley. Under the stretch where the deck is 3 m or more over the
+    // ground (an end out in the air, where the bridge goes on as another street's deck, standing on a pier): spans of
+    // 6 to 20 m for a humpback, 8 to 22 m for a viaduct (the longer the higher it is), each arch round where there is
+    // room (as high as half its span), flatter where there isn't, none where the ground comes up under the deck. Stone,
+    // unless the bridge is known not to be. { s0, s1, soffit: [[s, y]] under it end to end, arches: [{ s0, s1, y(s) }],
+    // piers: [{ s, top, t }], ground: [whether each end is on the ground], stone }
+    const arcadeOf = (pts, cum, top, opt) => {
+      const L = cum[cum.length - 1], under = (s) => along(pts, cum, s).y + top - 1.3;
+      const ground = (s) => { const q = along(pts, cum, s); return gy(q.x, q.z); };
+      let a = -1, b = -1, hmax = 0;
+      for (let s = 0; ; s = Math.min(L, s + 1)) {
+        const h = under(s) - ground(s);
+        if (h > 3) { if (a < 0) a = s; b = s; }
+        hmax = Math.max(hmax, h);
+        if (s >= L) break;
+      }
+      if (a < 0 || b - a < 6) return null;
+      const via = !!opt.viaduct, want = via ? clamp(hmax * 0.8, 8, 22) : clamp(hmax * 2.2, 6, 20);
+      const n0 = Math.max(1, Math.round((b - a) / want)), t = via ? clamp(want * 0.14 + hmax * 0.02, 1.4, 4) : clamp(want * 0.16, 1.2, 3.2);
+      const airA = a === 0, airB = b === L, lat = opt.lat, mid = (lat[0] + lat[1]) / 2;
+      // the piers clear of the streets and railways crossing under the deck: of the layouts with about as many arches,
+      // the first with none on one (a pier that would still stand on something isn't built: the arches either side of
+      // it make one, wider)
+      const blocked = (s) => [-0.5, 0, 0.5].some((d) => {
+        const q = along(pts, cum, s + d * t), dir = [q.rz, -q.rx];
+        return [lat[0] * 0.8, 0, lat[1] * 0.8].some((o) => onSomething(q.x + q.rx * (mid + o), q.z + q.rz * (mid + o), dir));
+      });
+      let xs = null, worst = Infinity;
+      for (const m of [n0, n0 + 1, n0 - 1, n0 + 2, n0 - 2]) {
+        if (m < 1) continue;
+        const c = [];
+        for (let k = 0; k <= m; k++) c.push(a + (b - a) * k / m);
+        const bad = c.slice(1, -1).filter(blocked).length;
+        if (bad < worst) { worst = bad; xs = c; }
+        if (!bad) break;
+      }
+      if (worst) xs = xs.filter((x, k) => k === 0 || k === xs.length - 1 || !blocked(x));
+      const n = xs.length - 1, slots = [];
+      for (let k = 0; k < n; k++) {
+        const s0 = xs[k] + (k > 0 || airA ? t / 2 : 0), s1 = xs[k + 1] - (k < n - 1 || airB ? t / 2 : 0), c = s1 - s0, sm = (s0 + s1) / 2;
+        let arch = null;
+        if (c >= 3) {
+          const crown = Math.min(under(s0), under(s1), under(sm)) - clamp(0.5 + c * 0.03, 0.6, 1.2);
+          let gmin = Infinity;
+          for (let f = 0; f <= 1.001; f += 0.1) gmin = Math.min(gmin, ground(lerp(s0, s1, f)));
+          if (crown - gmin >= 1.5) {
+            // (a circle's segment through both springs and the crown: a half circle at most)
+            const r = clamp(crown - Math.max(ground(s0), ground(s1)) - (via ? 1.2 : 0.3), c * 0.2, c / 2), R = (c * c / 4 + r * r) / (2 * r), yc = crown - R;
+            arch = { s0, s1, ys: crown - r, y: (s) => yc + Math.sqrt(Math.max(0, R * R - (s - sm) * (s - sm))) };
+          }
+        }
+        slots.push({ s0, s1, arch });
+      }
+      if (!slots.some((x) => x.arch)) return null;
+      // the soffit end to end: along each arch, over each pier's top (as high as the higher spring of the arches
+      // either side), and into the ground where there is no arch
+      const soffit = [], piers = [];
+      const pier = (k) => {                // the pier at xs[k], between slots k - 1 and k
+        const l = slots[k - 1] && slots[k - 1].arch, r = slots[k] && slots[k].arch;
+        if (!l && !r) return;
+        const yt = Math.max(l ? l.ys : -Infinity, r ? r.ys : -Infinity), s = xs[k];
+        piers.push({ s, top: yt, t });
+        soffit.push([Math.max(0, s - t / 2), yt], [Math.min(L, s + t / 2), yt]);
+      };
+      if (airA) pier(0);
+      slots.forEach((sl, k) => {
+        if (k) pier(k);
+        const m = Math.max(2, Math.ceil(sl.s1 - sl.s0));
+        for (let i = 0; i <= m; i++) { const s = lerp(sl.s0, sl.s1, i / m); soffit.push([s, sl.arch ? sl.arch.y(s) : ground(s) - 0.5]); }
+      });
+      if (airB) pier(n);
+      const m = opt.mat || '', stone = /stone|masonry|brick/.test(m) || !/steel|iron|concrete|metal/.test(m);
+      return { s0: a, s1: b, soffit, arches: slots.filter((x) => x.arch).map((x) => x.arch), piers, ground: [!airA, !airB], stone };
+    };
     // a bridge's structure under a deck of half-width `half` (its top `top` above the points): the slab, its
     // edges, the arch if it has one, and the piers. sides: which edges are free (not against another deck), lat:
     // how far the structure reaches either side. opt: { kind: 'road' | 'tram' | 'rail', cls, rails: where each free
     // edge has its railing (as sides; all of it if not given) }
     const bridge = (pts, half, top, sides = [true, true], lat = [-half, half], opt = {}) => {
-      const real = opt.real !== undefined ? opt.real : this.bridgeInfo(pts), K = real ? real.kind : 0, mat = real ? real.mat : '';
+      const real = opt.real !== undefined ? opt.real : this.bridgeInfo(pts), K = real ? real.kind : 0, mat = real ? real.mat : '', T = real ? real.type : '';
       const cum = cumOf(pts), L = cum[cum.length - 1];
-      const A = L > 30 && (K === 0 || K === 2) ? archOf(pts, cum, top, { ...opt, tagged: K === 2, mat }) : null;
+      // a humpback, or a viaduct of arches: a row of arches; a covered bridge: a timber house on stone piers
+      const R = (K === 6 || (K === 2 && T === 'viaduct')) && L > 8 ? arcadeOf(pts, cum, top, { mat, viaduct: T === 'viaduct', lat }) : null;
+      const covered = !R && T === 'covered' && opt.kind !== 'rail' && L > 8;
+      const A = !R && !covered && L > 30 && (K === 0 || K === 2) ? archOf(pts, cum, top, { ...opt, tagged: K === 2, mat }) : null;
       const steelArch = !!(A && !A.masonry && /steel|iron|metal/.test(mat));
-      const stone = !!(A && A.masonry), EDGE = stone ? STONE : CONCRETE;
-      flatStrip(pts, lat[0], lat[1], top - 1.3, EDGE, true);
+      // (a girder known to be steel: plate girders under the deck)
+      const steel = !A && !R && !covered && (K === 0 || K === 1) && /steel|iron|metal/.test(mat);
+      // (a humpback is stone even where it is too low for arches)
+      const stone = !!(A && A.masonry) || (R ? R.stone : K === 6 && !/steel|iron|concrete|metal/.test(mat)), EDGE = stone || covered ? STONE : CONCRETE;
+      flatStrip(pts, lat[0], lat[1], top - 1.3, covered ? POST : steel ? GIRDER : EDGE, true);
       // the edges: a fascia beam, a kerb on it and the railing (a stone bridge: its parapet); a side is free (true),
-      // against another deck (false), or free only in stretches (one flag a point)
-      for (const k of [0, 1]) {
+      // against another deck (false), or free only in stretches (one flag a point). (A covered bridge: its walls.)
+      if (!covered) for (const k of [0, 1]) {
         if (!sides[k]) continue;
         const rl = opt.rails ? opt.rails[k] : true;
         for (const [r0, r1] of runsOf(sides[k], pts.length)) {
           const all = r0 === 0 && r1 === pts.length - 1;
-          deckEdge(all ? pts : pts.slice(r0, r1 + 1), lat[k], k ? -1 : 1, top, stone, all || typeof rl === 'boolean' ? rl : rl.slice(r0, r1 + 1));
+          deckEdge(all ? pts : pts.slice(r0, r1 + 1), lat[k], k ? -1 : 1, top, stone, all || typeof rl === 'boolean' ? rl : rl.slice(r0, r1 + 1), steel ? GIRDER : CONCRETE);
         }
       }
       const wide = lat[1] - lat[0], mid = (lat[0] + lat[1]) / 2;
@@ -2652,6 +2759,56 @@ const City = {
         for (const sk of [A.s0, A.s1]) {
           const q = along(pts, cum, sk), g = gy(q.x + q.rx * mid, q.z + q.rz * mid), h = q.y + top - 1.3 - g;
           if (h > 2) tapers.push([q.x + q.rx * mid, g - 1.5, q.z + q.rz * mid, h + 1.5, Math.atan2(-q.rz, q.rx), wide + 0.6, clamp(h * 0.12, 2.5, 6), EDGE]);
+        }
+      } else if (R) {
+        // the row of arches: the soffit under them (and over the piers' tops), the walls either side from it up to the
+        // deck, a ring of arch stones round each arch, the piers (in a river with rounded cutwaters), and under an end
+        // on the ground an abutment
+        const FACE = R.stone ? STONE : ARCH, RING = R.stone ? STONE_RING : CAP;
+        const P3 = ([s, y]) => { const q = along(pts, cum, s); return { x: q.x, y, z: q.z, nrm: [q.rx, q.rz], u: q.y + top - 1.3 }; };
+        const sp = R.soffit.map(P3);
+        flatStrip(sp, lat[0], lat[1], 0, FACE, true);
+        for (const k of [0, 1]) face(sp, lat[k], sp.map((p) => p.y), sp.map((p) => Math.max(p.y, p.u)), FACE);
+        for (const ar of R.arches) {
+          const c = ar.s1 - ar.s0, m = Math.max(4, Math.ceil(c)), ring = clamp(c * 0.07, 0.45, 1.1), ap = [];
+          for (let i = 0; i <= m; i++) { const s = lerp(ar.s0, ar.s1, i / m); ap.push(P3([s, ar.y(s)])); }
+          for (const k of [0, 1]) face(ap, lat[k] + (k ? 0.1 : -0.1), ap.map((p) => p.y), ap.map((p) => Math.min(p.y + ring, Math.max(p.y, p.u))), RING);
+        }
+        // (the lowest ground under a stretch of the structure, from end to end and side to side)
+        const lowest = (sc, len) => {
+          let g = Infinity;
+          for (const o of [lat[0], mid, lat[1]]) for (const d of [-len / 2, 0, len / 2]) { const p = along(pts, cum, sc + d); g = Math.min(g, gy(p.x + p.rx * o, p.z + p.rz * o)); }
+          return g;
+        };
+        for (const { s, top: yt, t } of R.piers) {
+          const q = along(pts, cum, s), ang = Math.atan2(-q.rz, q.rx), cx = q.x + q.rx * mid, cz = q.z + q.rz * mid, g = lowest(s, t);
+          if (yt - g < 0.3) continue;
+          boxes.push([cx, g - 1.5, cz, yt - g + 1.5, ang, wide + 0.5, t, FACE]);
+          if ([lat[0], mid, lat[1]].some((o) => wet(q.x + q.rx * o, q.z + q.rz * o))) cols.push([cx, g - 2, cz, Math.min(yt - g + 2, 5), ang, wide + 2.4, t, FACE]);
+        }
+        for (const [k, s, out] of [[0, R.s0, -1], [1, R.s1, 1]]) {
+          if (!R.ground[k]) continue;
+          const len = 3, sc = s + out * len / 2, q = along(pts, cum, sc), g = lowest(sc, len), yu = q.y + top - 1.3;
+          if (yu - g > 0.3) boxes.push([q.x + q.rx * mid, g - 1, q.z + q.rz * mid, yu - g + 1, Math.atan2(-q.rz, q.rx), wide + 0.4, len, FACE]);
+        }
+      }
+      if (covered) {
+        // a roofed timber bridge: boarded walls either side, open between posts under the eaves, the roof's two slopes
+        // overhanging them, and over the portals at the ends a boarded gable
+        const eave = 4.0, ridge = eave + clamp(wide * 0.35, 1.4, 3.6), over = 0.7, ey = top + eave - 0.35;
+        for (const k of [0, 1]) {
+          const o = lat[k];
+          wall(pts, o, top - 1.45, top + 1.1, TIMBER);
+          wall(pts, o, top + 2.3, top + eave, TIMBER);
+          const np = Math.max(1, Math.round(L / 2.6));
+          for (let i = 0; i <= np; i++) { const q = along(pts, cum, L * i / np); boxes.push([q.x + q.rx * o, q.y + top + 1.05, q.z + q.rz * o, 1.3, Math.atan2(-q.rz, q.rx), 0.24, 0.24, POST]); }
+        }
+        slope(pts, lat[0] - over, ey, mid, top + ridge, TILES);
+        slope(pts, mid, top + ridge, lat[1] + over, ey, TILES);
+        for (const s of [0, L]) {
+          const q = along(pts, cum, s), at = (o, y) => ({ x: q.x + q.rx * o, y: q.y + y, z: q.z + q.rz * o });
+          vpoly([at(lat[0] - over, ey), at(lat[1] + over, ey), at(mid, top + ridge)], TIMBER);
+          vpoly([at(lat[0], top + eave - 0.6), at(lat[1], top + eave - 0.6), at(lat[1], top + eave), at(lat[0], top + eave)], TIMBER);
         }
       }
       // ---- what holds up a deck that isn't an arch or a girder ----
@@ -2723,21 +2880,34 @@ const City = {
       if (maxH < 2.5) return;
       let wetLen = 0;
       for (let i = 1; i < pts.length; i++) if (wet(pts[i].x, pts[i].z)) wetLen += cum[i] - cum[i - 1];
-      const step = clamp(16 + maxH * 0.8, 20, 50), gap = A ? [A.s0, A.s1] : free, runs = gap ? [[0, gap[0]], [gap[1], L]] : [[0, L]];
+      // (a covered bridge's timber spans no more than 30 m: its piers stand in the river too)
+      const step = covered ? clamp(L / Math.max(1, Math.round(L / 26)), 12, 30) : clamp(16 + maxH * 0.8, 20, 50);
+      const gap = A ? [A.s0, A.s1] : R ? [R.s0, R.s1] : free, runs = gap ? [[0, gap[0]], [gap[1], L]] : [[0, L]];
+      // steel plate girders under the deck (two under a railway's track, one every 3 m or so under a street), as deep
+      // as a fifteenth of a span: the piers stop under them
+      const sub = steel ? clamp(step / 15, 0.9, 2.6) : 0;
+      if (steel) {
+        const ng = Math.max(2, Math.round(wide / 3.2)), os = [];
+        if (opt.kind === 'rail') os.push(-0.9, 0.9); else for (let i = 0; i < ng; i++) os.push(lat[0] + 1 + (wide - 2) * i / (ng - 1));
+        for (const o of os) {
+          wall(pts, o, top - 1.3 - sub, top - 1.3, GIRDER);
+          flatStrip(pts, o - 0.3, o + 0.3, top - 1.3 - sub, GIRDER, true);
+        }
+      }
       for (const [r0, r1] of runs) {
         const n = Math.round((r1 - r0) / step);
         for (let k = 1; k < n; k++) {
           for (const shift of [0, 3, -3, 6, -6, 9, -9, 12, -12]) {
             const sk = r0 + (r1 - r0) * k / n + shift;
             if (sk < r0 + 6 || sk > r1 - 6 || sk < 8 || sk > L - 8) continue;
-            const q = along(pts, cum, sk), cx = q.x + q.rx * mid, cz = q.z + q.rz * mid, g = gy(cx, cz), h = q.y + top - 1.3 - g;
+            const q = along(pts, cum, sk), cx = q.x + q.rx * mid, cz = q.z + q.rz * mid, g = gy(cx, cz), h = q.y + top - 1.3 - sub - g;
             if (h < 2.5) break;                                       // (low enough to stand on the ground: none needed)
             const inWater = !!wet(cx, cz) || !!wet(q.x + q.rx * lat[0], q.z + q.rz * lat[0]) || !!wet(q.x + q.rx * lat[1], q.z + q.rz * lat[1]);
-            if (inWater && (wetLen < 70 || Water.bankDist(cx, cz) < 6)) continue;
+            if (inWater && !covered && (wetLen < 70 || Water.bankDist(cx, cz) < 6)) continue;
             if ([lat[0] * 0.8, 0, lat[1] * 0.8].some((o) => onSomething(q.x + q.rx * (mid + o), q.z + q.rz * (mid + o)))) continue;
             const ang = Math.atan2(-q.rz, q.rx);
             if (inWater) cols.push([cx, g - 3, cz, h + 3, ang, wide * 0.72, 2.6, EDGE]);
-            else if (opt.kind === 'rail' || stone || h >= 16) tapers.push([cx, g - 1, cz, h + 1, ang, Math.min(wide * 0.72, 11), clamp(1.4 + h * 0.05, 1.6, 4.5), EDGE]);
+            else if (opt.kind === 'rail' || stone || covered || h >= 16) tapers.push([cx, g - 1, cz, h + 1, ang, Math.min(wide * 0.72, 11), clamp(1.4 + h * 0.05, 1.6, 4.5), EDGE]);
             else {
               const nc = wide > 17 ? 3 : wide > 8.5 ? 2 : 1, d = clamp(0.85 + h * 0.035, 0.9, 1.6);
               for (let c = 0; c < nc; c++) {
