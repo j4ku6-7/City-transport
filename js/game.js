@@ -591,7 +591,7 @@ const Game = {
   // ---------- save ----------
   serialize() {
     return {
-      v: 2, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
+      v: 3, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
       fare: this.fare, weather: this.weather, seed: this.seed, history: this.history, dayOver: this.dayOver,
       stops: Net.stopList().map((s) => ({ id: s.id, x: +s.x.toFixed(2), z: +s.z.toFixed(2), e: s.e.id, s: +s.s.toFixed(2), name: s.name, platform: s.platform })),
       lines: Net.lines.map((l) => ({ id: l.id, name: l.name, color: l.color, mode: l.mode, model: l.model, stops: l.stops, n: l.n, offpeak: l.offpeak,
@@ -660,7 +660,10 @@ const Game = {
       Net.lines.push(line);
       Line.setCount(line, ld.n);
     }
+    Net.changed();                   // (the wire's runs worked out before the save was opened are out of date)
     OH.fillMissing();
+    // (before version 3 the streets had other heights and unrounded corners: supports set for those can fail now)
+    if ((d.v || 1) < 3) OH.repair(Net.wire);
     if (lanesLost) lost.push(`${lanesLost} priority lane${lanesLost > 1 ? 's' : ''}`);
     this.lost = lost;
     if (d.dayOver || this.time >= DAY_END) { this.time = DAY_END; this.nextDay(); }

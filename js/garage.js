@@ -17,7 +17,7 @@ const Garage = {
     }
     out.push({ title: 'Trains (the railway\'s)', items: Object.keys(Trains.TYPES).map((k) => {
       const T = Trains.TYPES[k];
-      return { key: 'train:' + k, name: k === 'express' ? 'Express with locomotive' : 'Regional train', sub: `${T.cars.length} cars · ${T.cap} people` };
+      return { key: 'train:' + k, name: T.name, sub: `${T.cars.length} cars · ${T.cap} people` };
     }) });
     return out;
   },
@@ -137,23 +137,17 @@ const Garage = {
       this.turn.add(m);
       high = T.mode === 'bus' ? 3.3 : 5.8;
     } else {
-      // a regional unit whole; an express as its locomotive and the first three coaches
-      const cars = key === 'train:express' ? T.cars.slice(0, 4) : T.cars, gap = Trains.GAP;
-      len = cars.reduce((a, k) => a + Trains.LEN[k], 0) + gap * (cars.length - 1);
-      const col = new THREE.Color(), band = new THREE.Color(T.band);
+      // a unit whole; a locomotive with its first three coaches
+      const cars = T.cars.slice(0, 4), LEN = cars.map((k) => Trains.CARS[k].L);
+      len = LEN.reduce((a, l) => a + l, 0) + T.gap * (cars.length - 1);
       let x = len / 2;
       cars.forEach((k, i) => {
-        const g = Trains.carGeo(k), n = g.attributes.position.count;
-        col.setHex(k === 'loco' && T.loco ? T.loco : T.color);
-        const body = new Float32Array(n * 3), bd = new Float32Array(n * 3);
-        for (let j = 0; j < n * 3; j += 3) { body[j] = col.r; body[j + 1] = col.g; body[j + 2] = col.b; bd[j] = band.r; bd[j + 1] = band.g; bd[j + 2] = band.b; }
-        g.setAttribute('body', new THREE.BufferAttribute(body, 3)); g.setAttribute('band', new THREE.BufferAttribute(bd, 3));
-        const m = new THREE.Mesh(g, Trains.carMat()), L = Trains.LEN[k];
-        m.position.x = x - L / 2;
-        // (the last cab car turned round, its cab at the back)
-        if (k === 'cab' && i === cars.length - 1) m.rotation.y = Math.PI;
+        const m = new THREE.Mesh(Trains.carGeo(k), Trains.carMat());
+        m.position.x = x - LEN[i] / 2;
+        // (the last car of a unit turned round, its cab at the back)
+        if (Trains.CARS[k].cab === 1 && i === cars.length - 1) m.rotation.y = Math.PI;
         this.turn.add(m);
-        x -= L + gap;
+        x -= LEN[i] + T.gap;
       });
       wide = 2.9; high = 4.6;
     }
@@ -173,11 +167,11 @@ const Garage = {
   info(key, T, train) {
     const el = $('#garage-info');
     if (train) {
-      const cars = T.cars.map((k) => Trains.LEN[k]), L = cars.reduce((a, b) => a + b, 0) + Trains.GAP * (cars.length - 1);
-      el.innerHTML = `<h3>${key === 'train:express' ? 'Express with locomotive' : 'Regional train'}</h3>
+      const L = T.cars.reduce((a, k) => a + Trains.CARS[k].L, 0) + T.gap * (T.cars.length - 1);
+      el.innerHTML = `<h3>${esc(T.name)}</h3>
         <div class="gi-grid"><span>Length</span><b>${Math.round(L)} m, ${T.cars.length} cars</b><span>Carries</span><b>${T.cap} people</b>
         <span>Top speed</span><b>${Math.round(T.vmax * 3.6)} km/h</b></div>
-        <p>The railway's own trains, to a timetable: you don't run them, but people change between them and your lines at the stations.${key === 'train:express' ? ' The express stops only at the main station.' : ''}</p>`;
+        <p>${T.desc} The railway runs it to its own timetable, not you, but people change between it and your lines at the stations.${T.dwell > 60 ? ' It stops only at the main station.' : ''}</p>`;
       return;
     }
     const icon = { bus: '🚌', trolley: '🚎', tram: '🚋' }[T.mode];

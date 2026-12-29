@@ -26,28 +26,99 @@ const Traffic = {
       c.edges.push({ e, w }); c.w += w;
     }
     this.cells = [...cells.values()];
-    // the cars: one instanced mesh, a body and a cabin
-    const geo = this.mergeBoxes([[4.3, 0.8, 1.8, 0, 0.75, 0], [2.3, 0.62, 1.62, -0.25, 1.46, 0]]);
-    this.mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color: 0xffffff }), this.MAX);
-    this.mesh.count = 0; this.mesh.frustumCulled = false;
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.setColorAt(0, new THREE.Color());
-    this.slot = [];
-    scene.add(this.mesh);
+    // the cars: an instanced mesh for each shape, and a plain one for those far off
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    // (only the paint takes the car's own colour; glass, tyres and lamps keep theirs)
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float paint;')
+        .replace('#include <color_vertex>', 'vColor = mix( color, instanceColor, paint );');
+    };
+    this.meshes = {};
+    for (const k of [...Object.keys(this.SHAPES), 'far']) {
+      const m = this.meshes[k] = new THREE.InstancedMesh(k === 'far' ? this.farGeo() : this.carGeo(this.SHAPES[k]), mat, this.MAX);
+      m.count = 0; m.frustumCulled = false; m.slot = [];
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      m.setColorAt(0, new THREE.Color());
+      scene.add(m);
+    }
     Lights.build(scene);
   },
-  // a geometry of boxes [sx, sy, sz, x, y, z]
-  mergeBoxes(boxes) {
-    const pos = [], nor = [];
-    for (const [sx, sy, sz, x, y, z] of boxes) {
-      const g = new THREE.BoxGeometry(sx, sy, sz).translate(x, y, z).toNonIndexed();
-      pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array);
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-    return g;
+  // the shapes of car, about as long and high as the common ones of each kind, in metres from the middle, the front
+  // towards +x: L, W, H; belt: the windows' sill; bonnet: its height at the front; axles: [front, back]; base and roof:
+  // where the windows' foot and the roof start and end [back, front]; posts: the pillars between the side windows;
+  // share: how many of the cars are of it
+  SHAPES: {
+    hatch:  { share: 0.32, L: 4.05, W: 1.76, H: 1.47, belt: 0.93, bonnet: 0.74, axles: [1.2, -1.3], base: [-1.95, 0.95], roof: [-1.55, 0.12], posts: [-0.35, -1.15] },
+    estate: { share: 0.24, L: 4.68, W: 1.81, H: 1.48, belt: 0.93, bonnet: 0.74, axles: [1.4, -1.3], base: [-2.26, 0.98], roof: [-1.95, 0.1], posts: [-0.3, -1.2] },
+    saloon: { share: 0.14, L: 4.62, W: 1.8, H: 1.45, belt: 0.93, bonnet: 0.73, axles: [1.38, -1.3], base: [-1.72, 0.98], roof: [-1.0, 0.08], posts: [-0.35, -1.15] },
+    suv:    { share: 0.2, L: 4.42, W: 1.84, H: 1.65, belt: 1.05, bonnet: 0.88, axles: [1.3, -1.35], base: [-2.13, 1.0], roof: [-1.8, 0.2], posts: [-0.3, -1.2] },
+    van:    { share: 0.1, L: 5.0, W: 1.92, H: 1.98, belt: 1.12, bonnet: 0.9, axles: [1.55, -1.45], base: [-2.42, 1.95], roof: [-2.38, 1.0], posts: [0.55], van: true },
   },
+  shape() { let r = Math.random(); for (const [k, S] of Object.entries(this.SHAPES)) if ((r -= S.share) <= 0) return k; return 'hatch'; },
+  // pieces with colours of their own, or none: the car's paint
+  carParts(list) {
+    const paint = list.flatMap((g) => { const n = g.index ? g.index.count : g.attributes.position.count, own = !!g.attributes.color; if (!own) Render.vcolor(g, 0xffffff); return Array(n).fill(own ? 0 : 1); });
+    const out = Render.vmerge(list);
+    out.setAttribute('paint', new THREE.Float32BufferAttribute(paint, 1));
+    return out;
+  },
+  farGeo() {
+    const G = [];
+    Render.vbox(G, 4.3, 0.7, 1.8, 0, 0.65, 0); Render.vbox(G, 2.4, 0.42, 1.55, -0.35, 1.2, 0, 0x1d2530); Render.vbox(G, 1.9, 0.06, 1.5, -0.45, 1.44, 0);
+    return this.carParts(G);
+  },
+  carGeo({ L, W, H, belt, bonnet, axles, base, roof, posts, van }) {
+    const G = [], h = L / 2, hw = W / 2, R = 0.32, A = 0.38, low = 0.24, GLASS = 0x1d2530, BLACK = 0x1a1c1f;
+    // the lower body: its outline from the side, the wheel arches cut out of it, as wide as the car, its edges rounded
+    const sh = new THREE.Shape(), a = Math.asin((R - low) / A);
+    sh.moveTo(-h + 0.1, low);
+    for (const x of [axles[1], axles[0]]) { sh.lineTo(x - A * Math.cos(a), low); sh.absarc(x, R, A, Math.PI + a, -a, true); }
+    for (const [x, y] of [[h - 0.12, low], [h, 0.4], [h - 0.02, bonnet - 0.12], [h - 0.16, bonnet], [base[1] - 0.05, belt + 0.02], [base[0] + 0.02, belt + 0.02], [-h + 0.06, belt - 0.03], [-h, belt - 0.2], [-h, 0.42]]) sh.lineTo(x, y);
+    sh.closePath();
+    const b = 0.05;
+    G.push(new THREE.ExtrudeGeometry(sh, { depth: W - 2 * b, curveSegments: 7, bevelThickness: b, bevelSize: b, bevelOffset: -b, bevelSegments: 1 }).translate(0, 0, -hw + b));
+    Render.vbox(G, L - 0.5, 0.3, W - 0.5, 0, low + 0.2, 0, BLACK);              // (dark inside the arches)
+    // the cabin, leaning in to the roof; its windows laid on it
+    const z0 = hw - 0.07, z1 = hw - (van ? 0.14 : 0.24), y0 = belt, y1 = H - 0.04;
+    const ring = (x0, x1, z) => [[x1, z], [x1, -z], [x0, -z], [x0, z]];
+    Render.vloft(G, ring(...base, z0), y0, ring(...roof, z1), y1);
+    Render.vloft(G, ring(...roof, z1), y1, ring(roof[0] + 0.12, roof[1] - 0.12, z1 - 0.1), H);
+    // (a pane between four corners, each [x, y, z], turned to face away from the car's middle)
+    const pane = (q) => {
+      const g = new THREE.BufferGeometry(), v = q.map((p) => new THREE.Vector3(...p)), n = v[1].clone().sub(v[0]).cross(v[2].clone().sub(v[0])).normalize();
+      const mid = v[0].clone().add(v[2]).multiplyScalar(0.5).sub(new THREE.Vector3((base[0] + base[1]) / 2, belt, 0));
+      const o = n.dot(mid) < 0 ? [0, 2, 1, 0, 3, 2] : [0, 1, 2, 0, 2, 3];
+      if (n.dot(mid) < 0) n.negate();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(o.flatMap((i) => v[i].clone().addScaledVector(n, 0.012).toArray()), 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(o.flatMap(() => n.toArray()), 3));
+      G.push(Render.vcolor(g, GLASS));
+    };
+    const at = (t) => ({ y: lerp(y0, y1, t), z: lerp(z0, z1, t), back: lerp(base[0], roof[0], t), front: lerp(base[1], roof[1], t) });
+    const lo = at(0.06), hi = at(0.9);
+    pane([[lo.front, lo.y, -lo.z + 0.09], [lo.front, lo.y, lo.z - 0.09], [hi.front, hi.y, hi.z - 0.07], [hi.front, hi.y, -hi.z + 0.07]]);
+    if (!van) pane([[lo.back, lo.y + 0.03, -lo.z + 0.12], [lo.back, lo.y + 0.03, lo.z - 0.12], [hi.back, hi.y, hi.z - 0.09], [hi.back, hi.y, -hi.z + 0.09]]);
+    // the side windows, between the pillars (a van's only beside the driver)
+    const cuts = [null, ...posts, ...(van ? [] : [undefined])];
+    for (const sd of [-1, 1]) for (let i = 0; i < cuts.length - 1; i++) {
+      const f = (l) => (i ? cuts[i] - 0.05 : l.front - 0.14), k = (l) => (cuts[i + 1] === undefined ? l.back + 0.2 : cuts[i + 1] + 0.05);
+      if (f(hi) - k(hi) > 0.08) pane([[k(lo), lo.y, sd * lo.z], [f(lo), lo.y, sd * lo.z], [f(hi), hi.y, sd * hi.z], [k(hi), hi.y, sd * hi.z]]);
+    }
+    for (const x of axles) for (const sd of [-1, 1]) {
+      G.push(Render.vcolor(new THREE.CylinderGeometry(R, R, 0.2, 14).rotateX(Math.PI / 2).translate(x, R, sd * (hw - 0.13)), 0x161616));
+      G.push(Render.vcolor(new THREE.CylinderGeometry(0.2, 0.2, 0.21, 10).rotateX(Math.PI / 2).translate(x, R, sd * (hw - 0.13)), 0xa9adb1));
+    }
+    // the face and the back: grille, lamps in the corners, number plates, the bumpers' dark lower edge
+    Render.vbox(G, 0.03, 0.13, W * 0.42, h, bonnet - 0.2, 0, BLACK);
+    Render.vbox(G, 0.03, 0.1, W - 0.35, h - 0.02, 0.33, 0, BLACK); Render.vbox(G, 0.03, 0.1, W - 0.35, -h + 0.02, 0.36, 0, BLACK);
+    Render.vbox(G, 0.03, 0.11, 0.5, h + 0.005, 0.46, 0, 0xf0f0ea); Render.vbox(G, 0.03, 0.11, 0.5, -h - 0.005, van ? 0.6 : 0.62, 0, 0xf0f0ea);
+    for (const sd of [-1, 1]) {
+      Render.vbox(G, 0.2, 0.13, 0.36, h - 0.1, bonnet - 0.17, sd * (hw - 0.21), 0xfff6d8);
+      Render.vbox(G, 0.12, van ? 0.42 : 0.16, van ? 0.13 : 0.32, -h + 0.055, belt - (van ? 0.28 : 0.19), sd * (hw - (van ? 0.09 : 0.18)), 0xb3151c);
+      Render.vbox(G, 0.1, 0.12, 0.2, base[1] - 0.38, belt + 0.08, sd * (hw + 0.01), BLACK);
+    }
+    return this.carParts(G);
+  },
+
   drivable(e) { return e.cls !== PED && e.cls !== 9 && e.cls !== TRAMWAY && !e.tramOnly; },
   // lanes each way, and how far from the centre line lane i (0 = the kerb side) is
   lanes(e) { return clamp(e.lanes ? (e.oneway ? e.lanes : Math.floor(e.lanes / 2)) : (e.cls <= 1 ? 2 : 1), 1, 3); },
@@ -94,10 +165,10 @@ const Traffic = {
   // ---------- each frame ----------
   // gdt: game seconds passed; cam: the camera; target: what it looks at
   update(gdt, cam, target, dist) {
-    if (!this.mesh) return;
+    if (!this.meshes) return;
     Lights.update();
     const on = this.show && dist < 2600 && !NetMap.open;
-    if (!on) { if (this.cars.length) { this.cars = []; this.buckets = new Map(); } this.mesh.count = 0; return; }
+    if (!on) { if (this.cars.length) { this.cars = []; this.buckets = new Map(); } for (const k in this.meshes) this.meshes[k].count = 0; return; }
     // (every 0.3 s, and at once when the view jumps)
     const now = performance.now(), lp = this.lastPop;
     if (!lp || now - lp.t > 300 || Math.hypot(target.x - lp.x, target.z - lp.z) > 150) { this.lastPop = { t: now, x: target.x, z: target.z }; this.populate(target, dist); }
@@ -136,7 +207,8 @@ const Traffic = {
       const e = pick.e, fwd = e.oneway || Math.random() < 0.5, lane = this.laneFor(e, Math.floor(Math.random() * 3)), p = Math.random() * e.len;
       const b = this.buckets.get(this.key(e, fwd, lane));
       if (b && b.some((a) => Math.abs(a.p - p) < 14)) continue;
-      const car = { id: this.nextId++, e, fwd, lane, p, v: 0, mood: 0.85 + Math.random() * 0.25, len: 4.3, col: this.COLORS[Math.floor(Math.random() * this.COLORS.length)] };
+      const shape = this.shape(), white = shape === 'van' && Math.random() < 0.6;
+      const car = { id: this.nextId++, e, fwd, lane, p, v: 0, mood: 0.85 + Math.random() * 0.25, shape, len: this.SHAPES[shape].L, col: white ? 0xf2f2f0 : this.COLORS[Math.floor(Math.random() * this.COLORS.length)] };
       car.v = this.speedOn(e, car) * 0.7;
       car.nx = this.chooseNext(e, fwd);
       this.cars.push(car);
@@ -227,25 +299,25 @@ const Traffic = {
   },
 
   draw() {
-    const m = this.mesh, A = m.instanceMatrix.array, C = m.instanceColor.array, q = {}, col = new THREE.Color();
-    let n = 0, recolor = false;
+    const M = this.meshes, q = {}, col = new THREE.Color(), cam = App.camera.position, NEAR = 260 * 260;
+    for (const k in M) { M[k].n = 0; M[k].recolor = false; }
     for (const c of this.cars) {
-      if (c.e.tunnel || n >= this.MAX) continue;
+      if (c.e.tunnel) continue;
       const e = c.e;
       e.poly.at(c.fwd ? c.p : e.len - c.p, q);
-      const dx = c.fwd ? q.dx : -q.dx, dz = c.fwd ? q.dz : -q.dz, o = this.laneOff(e, c.lane), k = n * 16;
+      const dx = c.fwd ? q.dx : -q.dx, dz = c.fwd ? q.dz : -q.dz, o = this.laneOff(e, c.lane);
+      const m = M[(q.x - cam.x) ** 2 + (q.y - cam.y) ** 2 + (q.z - cam.z) ** 2 < NEAR ? c.shape : 'far'], n = m.n, k = n * 16, A = m.instanceMatrix.array, C = m.instanceColor.array;
+      if (n >= this.MAX) continue;
       // turned about the vertical to face (dx, dz), written straight into the instance buffer
       A[k] = dx; A[k + 1] = 0; A[k + 2] = dz; A[k + 3] = 0;
       A[k + 4] = 0; A[k + 5] = 1; A[k + 6] = 0; A[k + 7] = 0;
       A[k + 8] = -dz; A[k + 9] = 0; A[k + 10] = dx; A[k + 11] = 0;
       A[k + 12] = q.x - dz * o; A[k + 13] = q.y; A[k + 14] = q.z + dx * o; A[k + 15] = 1;
       // (colours only when a different car is in this slot)
-      if (this.slot[n] !== c) { this.slot[n] = c; col.setHex(c.col); C[n * 3] = col.r; C[n * 3 + 1] = col.g; C[n * 3 + 2] = col.b; recolor = true; }
-      n++;
+      if (m.slot[n] !== c) { m.slot[n] = c; col.setHex(c.col); C[n * 3] = col.r; C[n * 3 + 1] = col.g; C[n * 3 + 2] = col.b; m.recolor = true; }
+      m.n++;
     }
-    m.count = n;
-    m.instanceMatrix.needsUpdate = true;
-    if (recolor) m.instanceColor.needsUpdate = true;
+    for (const k in M) { const m = M[k]; m.count = m.n; m.instanceMatrix.needsUpdate = true; if (m.recolor) m.instanceColor.needsUpdate = true; }
   },
 };
 

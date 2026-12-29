@@ -222,7 +222,8 @@ const Terrain = {
   // hold the fine points on the border of refined ground to the plain surface
   fixBorders() {
     const F = this.F, fc = this.cell / F, st = this.fine, FF = F * F, cw = this.nx - 1, ch = this.nz - 1, R = this.R;
-    const isR = (a, b) => a >= 0 && b >= 0 && a < cw && b < ch && R[b * cw + a] === 1;
+    // (past the map's edge there is no cell to match: the edge's points stay as shaped, not snapped back)
+    const isR = (a, b) => a < 0 || b < 0 || a >= cw || b >= ch || R[b * cw + a] === 1;
     this.fixed = new Set();
     // (straight through the store's blocks: millions of points)
     for (let s = 0; s < st.n; s++) {
@@ -484,7 +485,8 @@ const Terrain = {
 
   // walls round the edge of the map, so it looks like a model on a table
   buildSkirt() {
-    const pos = [], base = -30, c = this.cell;
+    // (a point every fine step, as the ground's own edge has where it is refined, so there are no slits between)
+    const pos = [], base = -30, c = this.cell / this.F;
     const edge = (pts) => {
       for (let i = 0; i < pts.length - 1; i++) {
         const [x1, z1] = pts[i], [x2, z2] = pts[i + 1], y1 = this.height(x1, z1), y2 = this.height(x2, z2);
@@ -492,10 +494,10 @@ const Terrain = {
       }
     };
     const side = (fn, n) => { const a = []; for (let i = 0; i < n; i++) a.push(fn(i)); return a; };
-    edge(side((i) => [i * c, 0], this.nx));
-    edge(side((i) => [this.W - i * c, this.D], this.nx));
-    edge(side((j) => [0, this.D - j * c], this.nz));
-    edge(side((j) => [this.W, j * c], this.nz));
+    edge(side((i) => [i * c, 0], this.fnx));
+    edge(side((i) => [this.W - i * c, this.D], this.fnx));
+    edge(side((j) => [0, this.D - j * c], this.fnz));
+    edge(side((j) => [this.W, j * c], this.fnz));
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.computeVertexNormals();

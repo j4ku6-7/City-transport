@@ -83,7 +83,7 @@ const OH = {
     const kk = acc ? L / acc : 1;
     return { k, single: k === 2, items, starts: starts.map((s) => s * kk), scale: kk, P, cum, L, id: items[0].e.id };
   },
-  // the street's points every ~8 m on the ground (shared with the renderer)
+  // the street's points every ~8 m on its surface, which can lie above the ground (shared with the renderer)
   edgePts(e) {
     if (e._dense) return e._dense;
     const out = [];
@@ -91,7 +91,7 @@ const OH = {
       const a = e.pts[i], b = e.pts[i + 1], n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 8));
       for (let k = 0; k < n; k++) {
         const t = k / n, x = lerp(a.x, b.x, t), z = lerp(a.z, b.z, t);
-        out.push({ x, z, y: e.bridge || e.tunnel ? lerp(a.y, b.y, t) : Terrain.height(x, z) });
+        out.push({ x, z, y: e.bridge || e.tunnel ? lerp(a.y, b.y, t) : e.prof ? Math.max(lerp(a.y, b.y, t), Terrain.height(x, z)) : Terrain.height(x, z) });
       }
     }
     const l = e.pts[e.pts.length - 1]; out.push({ x: l.x, y: l.y, z: l.z });
