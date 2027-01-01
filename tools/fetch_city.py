@@ -69,11 +69,15 @@ CITIES = {
     "innsbruck": {
         "name": "Innsbruck", "region": "Tirol, Austria", "level": "Hard",
         "bbox": [47.252, 11.365, 47.288, 11.430], "levels": 4, "carPain": 1.0,
+        "parts": [[47.270, 11.365, 47.288, 11.3975], [47.270, 11.3975, 47.288, 11.430], [47.252, 11.365, 47.270, 11.3975], [47.252, 11.3975, 47.270, 11.430]],
         "about": "Squeezed between the Inn and the Nordkette: few bridges, steep streets up to Hötting and Mühlau, lots of tourists.",
     },
     "praha": {
         "name": "Praha", "region": "Czechia", "level": "Expert",
         "bbox": [50.065, 14.395, 50.100, 14.455], "levels": 5, "carPain": 1.4,
+        # (the old town is dense: in smaller pieces, as Bern)
+        "parts": [[50.0825, 14.395, 50.100, 14.415], [50.0825, 14.415, 50.100, 14.435], [50.0825, 14.435, 50.100, 14.455],
+                  [50.065, 14.395, 50.0825, 14.415], [50.065, 14.415, 50.0825, 14.435], [50.065, 14.435, 50.0825, 14.455]],
         "about": "Dense, crooked old streets, the Vltava with its bridges, Petřín and the castle hill, and huge crowds all day.",
     },
 }
