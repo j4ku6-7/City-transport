@@ -99,6 +99,8 @@ Real models, as they run in the game's cities: their length, sections, doors and
 | Škoda 15T ForCity | 31.4 m | 210 | €330 000 | The smoothest ride on rails |
 | Siemens Combino 42 m | 42 m | 264 | €400 000 | Bern's: the most people one driver can take |
 
+A ⚠ marks a tram that would not fit the city's real track gauge: Bern has 1000 mm, Košice and Lausanne 1435 mm. It is only a mark, you can still buy and run it. Žilina has no trams of its own, so any type fits there.
+
 Drivers cost €24 per vehicle-hour; energy is paid per kilometre, and vehicles, stops, track and wires have daily upkeep. Removed vehicles sell back for 60% of their price.
 
 ### Days, weather and reputation

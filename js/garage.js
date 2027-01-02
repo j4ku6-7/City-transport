@@ -8,12 +8,15 @@ const Garage = {
   pick: 'solo',
   color: null,
 
+  // (the mark for the city being played; on the menu there is none)
+  misfit(T) { return $('#hud').hidden ? '' : misfit(T); },
+
   // what's in it: the vehicles you can buy by kind, then the railway's own trains
   groups() {
     const out = [];
     for (const mode of ['bus', 'trolley', 'tram']) {
       out.push({ title: { bus: 'Buses', trolley: 'Trolleybuses', tram: 'Trams' }[mode],
-        items: Object.keys(VEHICLES).filter((k) => VEHICLES[k].mode === mode).map((k) => ({ key: k, name: VEHICLES[k].name, sub: `${VEHICLES[k].len} m · ${VEHICLES[k].cap} people` })) });
+        items: Object.keys(VEHICLES).filter((k) => VEHICLES[k].mode === mode).map((k) => ({ key: k, name: (this.misfit(VEHICLES[k]) ? '⚠ ' : '') + VEHICLES[k].name, sub: `${VEHICLES[k].len} m · ${VEHICLES[k].cap} people` })) });
     }
     out.push({ title: 'Trains (the railway\'s)', items: Object.keys(Trains.TYPES).map((k) => {
       const T = Trains.TYPES[k];
@@ -182,13 +185,14 @@ const Garage = {
         <span>Doors</span><b>${T.doors}</b>
         <span>Floor</span><b>${T.high ? 'high: steps up at the doors, slower to board' : 'low, step-free'}</b>
         <span>Runs on</span><b>${T.mode === 'bus' ? (T.electric ? 'batteries' : 'diesel') : 'overhead wire'}</b>
+        ${T.gauge ? `<span>Track gauge</span><b>${T.gauge.join(' or ')} mm</b>` : ''}
         <span>Top speed</span><b>${T.vmax} km/h</b>
         <span>Price</span><b>${money(T.cost)}</b>
         <span>Energy</span><b>€${T.perKm.toFixed(2)} per km</b>
         <span>Upkeep</span><b>${money(T.perDay)} a day</b>
         <span>Comfort</span><b>${T.comfort > 0 ? '+' + T.comfort : T.comfort < 0 ? T.comfort : 'ordinary'}</b>
       </div>
-      <p>${esc(T.desc)}</p>
+      ${this.misfit(T) ? `<p class="misfit">⚠ ${this.misfit(T)}</p>` : ''}<p>${esc(T.desc)}</p>
       <div class="gi-colors">${LINE_COLORS.map((c) => `<button style="background:${c}" data-c="${c}" class="${c === (this.color || LINE_COLORS[1]) ? 'on' : ''}" aria-label="Line colour ${c}"></button>`).join('')}</div>`;
     for (const b of el.querySelectorAll('[data-c]')) b.onclick = () => { this.color = b.dataset.c; const a = this.controls.autoRotate; const p = this.camera.position.clone(); this.show(key); this.camera.position.copy(p); this.controls.autoRotate = a; };
   },

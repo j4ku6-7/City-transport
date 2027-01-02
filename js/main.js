@@ -930,9 +930,9 @@ const App = {
       html += `<div class="pk-group">${MODES[mode].icon} ${MODES[mode].name}</div><p class="dim small">${MODES[mode].desc}</p>`;
       for (const [k, T] of Object.entries(VEHICLES)) {
         if (T.mode !== mode) continue;
-        html += `<button class="pick" data-model="${k}"><span class="pk-ico">${MODES[mode].icon}</span><span class="pk-name">${T.name}</span>
+        html += `<button class="pick" data-model="${k}"><span class="pk-ico">${MODES[mode].icon}</span><span class="pk-name">${T.name}${misfit(T) ? ' <span class="misfit">⚠</span>' : ''}</span>
           <span class="pk-meta">${[`${T.cap} people`, `${T.vmax} km/h`, money(T.cost), `${money(T.perKm)}/km`, T.comfort > 0 ? '😊 comfy' : T.comfort < 0 ? '😕 rattly' : '', T.high ? 'steps up' : ''].filter(Boolean).join(' · ')}</span>
-          <span class="pk-desc">${T.desc}</span></button>`;
+          ${misfit(T) ? `<span class="pk-desc misfit">⚠ ${misfit(T)}</span>` : ''}<span class="pk-desc">${T.desc}</span></button>`;
       }
     }
     html += `<p class="dim small">New stops ${money(STOP_COST)} · tram platforms ${money(PLATFORM_COST)} · overhead wire ${money(WIRE_COST)}/m plus its supports (from ${money(MOUNTS.wall.cost)} each, laid out for you; change them with ⊥ Poles). Trolleybuses and trams both need overhead wire. Trams run only on track: the real tracks in the streets, or track you lay first with 🛤 Track (4).</p>`;
@@ -1277,7 +1277,7 @@ const App = {
     if (this.tool === 'track' || this.tool === 'wire') h = this.trackHint();
     else if (this.tool === 'line') {
       const T = VEHICLES[this.model];
-      if (!d) h = `${MODES[T.mode].icon} <b>${T.name}</b>: click a street or an existing stop to start the line. Stops go in the order you click them.`;
+      if (!d) h = `${MODES[T.mode].icon} <b>${T.name}</b>: click a street or an existing stop to start the line. Stops go in the order you click them.${misfit(T) ? `<br><span class="warn">⚠ ${misfit(T)}</span>` : ''}`;
       else {
         const c = this.draftCost(), p = d.plan;
         const ns = d.refs.filter((r) => !r.via).length, nv = d.refs.length - ns;
@@ -1318,7 +1318,7 @@ const App = {
     $('#line-panel').hidden = false;
     $('#lp-name').value = l.name;
     const sel = $('#lp-model');
-    sel.innerHTML = Object.entries(VEHICLES).filter(([, T]) => T.mode === l.mode).map(([k, T]) => `<option value="${k}">${T.name} · ${T.cap} people · ${money(T.cost)}</option>`).join('');
+    sel.innerHTML = Object.entries(VEHICLES).filter(([, T]) => T.mode === l.mode).map(([k, T]) => `<option value="${k}">${misfit(T) ? '⚠ ' : ''}${T.name} · ${T.cap} people · ${money(T.cost)}</option>`).join('');
     sel.value = l.model;
     $('#lp-off').value = Math.round(l.offpeak * 100);
     $('#lp-colors').innerHTML = LINE_COLORS.map((c) => `<button class="swatch" data-c="${c}" style="background:${c}"></button>`).join('');
@@ -1333,7 +1333,8 @@ const App = {
     const T = VEHICLES[l.model], S = l.stats, r = UI.row;
     $('#lp-badge').textContent = l.name; $('#lp-badge').style.background = l.color;
     $('#lp-type').innerHTML = `${MODES[l.mode].icon} ${MODES[l.mode].name} line` + (l.down ? `<br><span class="neg">Stopped: ${esc(l.down)}.</span>` : '') +
-      (l.spins && l.spins.length ? `<br><span class="small neg">⚠ Has to turn round on the spot at ${l.spins.slice(0, 3).map(esc).join(', ')}${l.spins.length > 3 ? ` and ${l.spins.length - 3} more` : ''}: no other way out of there.</span>` : '');
+      (l.spins && l.spins.length ? `<br><span class="small neg">⚠ Has to turn round on the spot at ${l.spins.slice(0, 3).map(esc).join(', ')}${l.spins.length > 3 ? ` and ${l.spins.length - 3} more` : ''}: no other way out of there.</span>` : '') +
+      (misfit(T) ? `<br><span class="small misfit">⚠ ${misfit(T)}</span>` : '');
     $('#lp-poles').hidden = l.mode === 'bus';
     const a = Net.stops.get(l.stops[0]).name, b = Net.stops.get(l.stops[l.stops.length - 1]).name;
     $('#lp-route').innerHTML = `<b>${esc(a)}</b> ⇄ <b>${esc(b)}</b> · ${l.stops.length} stops · ${(l.dirs[0].len / 1000).toFixed(1)} km`;
@@ -1373,7 +1374,7 @@ const App = {
     $('#lp-model').onchange = () => {
       const l = this.panelLine, k = $('#lp-model').value, T0 = VEHICLES[l.model], T = VEHICLES[k];
       const cost = l.n * T.cost - l.n * T0.cost * SELL_BACK;
-      UI.ask(`Switch line ${esc(l.name)} to ${T.name}?`, `<p>Sell ${l.n} × ${T0.name} for ${money(l.n * T0.cost * SELL_BACK)} and buy ${l.n} × ${T.name} for ${money(l.n * T.cost)}: <b>${money(cost)}</b> in all.</p>`, 'Switch', () => {
+      UI.ask(`Switch line ${esc(l.name)} to ${T.name}?`, `<p>Sell ${l.n} × ${T0.name} for ${money(l.n * T0.cost * SELL_BACK)} and buy ${l.n} × ${T.name} for ${money(l.n * T.cost)}: <b>${money(cost)}</b> in all.</p>${misfit(T) ? `<p class="misfit">⚠ ${misfit(T)}</p>` : ''}`, 'Switch', () => {
         if (Game.money < cost) { UI.toast(`Not enough money: ${money(cost)} needed.`); $('#lp-model').value = l.model; return; }
         const n = l.n;
         Line.setCount(l, 0); l.model = k; Line.route(l); Line.setCount(l, n);
