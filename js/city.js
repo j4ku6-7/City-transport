@@ -145,8 +145,17 @@ const City = {
   // where its stop line is, on the way into the junction: it belongs to the junction ahead
   loadTraffic() {
     const T = this.map.traffic;
-    this.signs = new Set();
+    this.signs = new Set(); this.turns = new Map();
     if (!T) return;
+    // turns: the street and junction they're made from -> the streets not to turn into, the only ones to, and the same
+    // for buses (who may do some that cars may not)
+    for (const [a, n, b, only, bus] of T.turns) {
+      const k = a + ':' + n;
+      if (!this.turns.has(k)) this.turns.set(k, { no: new Set(), only: new Set(), busNo: new Set(), busOnly: new Set() });
+      const r = this.turns.get(k);
+      (only ? r.only : r.no).add(b);
+      if (!bus) (only ? r.busOnly : r.busNo).add(b);
+    }
     for (const id of T.ring) if (this.edges[id]) this.edges[id].ring = true;
     const junction = (n) => n.adj.filter((j) => j.e.cls !== PED && !j.e.tunnel).length >= 3;
     const ahead = (L, f) => {
@@ -161,6 +170,13 @@ const City = {
     };
     ahead(T.signals, (n) => { n.lit = true; });
     ahead([...T.yield, ...T.stop], (n, k) => this.signs.add(k));
+  },
+  // may one not turn from street e into f at junction n, by the signs there?
+  banned(e, n, f, bus) {
+    const r = this.turns && this.turns.get(e.id + ':' + n.id);
+    if (!r) return false;
+    const no = bus ? r.busNo : r.no, only = bus ? r.busOnly : r.only;
+    return no.has(f.id) || only.size > 0 && !only.has(f.id);
   },
   // Tram-only track was joined, when the city was baked, to the nearest street junction up to 40 m off. Where a
   // track only passes near a street (across a roundabout) it was cut there and both pieces went out to that
@@ -2157,7 +2173,7 @@ const City = {
   // dir (optional): true / false to set off along from.e forward / backward only (a tram can't turn round at a
   // stop, nor a bus). Trams don't turn sharper than a tram can at a junction (nor reverse through a switch), and nothing
   // turns back into the street it came along, or otherwise than the signs allow: so the search goes by the street
-  // arrived on, not just the junction. spin: a bus may turn round on the spot (where there is no other way).
+  // arrived on, not just the junction. spin: a bus may turn round on the spot (where there is no other way), or 'any'.
   // end: to arrive at to.e's stop going along it (true) or against it (false) only
   route(mode, from, to, has, dir, spin, end) {
     // has.require(e), if given, keeps the route to streets that pass it (trams: only where there is track)
@@ -2199,6 +2215,8 @@ const City = {
     // (a bus: not back the way it came, but for a dead end, nor into the other carriageway beside it)
     const sharp = (e, fwd, f, ffwd) => {
       if (turns) return tooSharp(e, fwd, f, ffwd) && !(real(e) && real(f) && noWayOn(e, fwd));
+      if (spin === 'any') return false;
+      if (this.banned(e, fwd ? e.b : e.a, f, true)) return true;
       if (spin) return false;
       if (f === e) return ffwd !== fwd;
       const u = this.leaveDir(e, !fwd), v = this.leaveDir(f, ffwd);

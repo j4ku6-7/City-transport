@@ -204,7 +204,7 @@ const Traffic = {
     let tot = 0;
     const opts = [];
     for (const j of n.adj) {
-      if (j.e === e || !this.drivable(j.e) || j.e.oneway && !j.fwd) continue;
+      if (j.e === e || !this.drivable(j.e) || j.e.oneway && !j.fwd || City.banned(e, n, j.e)) continue;
       const r = j.e.poly.at(j.fwd ? Math.min(j.e.len, 8) : Math.max(0, j.e.len - 8));
       const ox = j.fwd ? r.dx : -r.dx, oz = j.fwd ? r.dz : -r.dz, cos = ix * ox + iz * oz;
       const w = (j.e.cls <= 3 ? 5 : j.e.cls <= 5 ? 2.5 : j.e.cls === 6 ? 0.8 : 0.3) * (cos + 1.25);

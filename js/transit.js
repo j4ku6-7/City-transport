@@ -184,7 +184,7 @@ const Net = {
         const o = City.route(mode, a, b, has, arr, false, !(r[r.length - 1].s1 >= r[r.length - 1].s0));
         return o && len(o) + on(o) < len(r) + l ? o : r;
       }
-      const t = arr === undefined && mode === 'tram' ? null : City.route(mode, a, b, has, undefined, true);
+      const t = arr === undefined && mode === 'tram' ? null : City.route(mode, a, b, has, undefined, true) || City.route(mode, a, b, has, undefined, 'any');
       if (t && mode !== 'tram') t.spin = a;
       return t;
     };
