@@ -25,6 +25,10 @@ const TRAM_MAX_GRADE = 0.085;       // steeper than this, trams can't climb (rea
 // the kerb's curve at a junction's corner, metres, by the smaller street's class (none round a footway or a track)
 const CORNER_R = [12, 12, 9, 9, 7, 5, 5, 4, 0, 6, 3, 0];
 const ZONE = 200;                   // demand zones, metres
+// people living on the map, where the floor space counts too many (flats there are larger, and houses hold offices):
+// Košice 223,678 (end of 2024) and the villages on its map; Bern 146,455 and the suburbs on it, Lausanne and its
+// suburbs, both estimated
+const RESIDENTS = { kosice: 230000, bern: 200000, lausanne: 190000 };
 const BCOLORS = {
   none: 0xc9c2b6, home: 0xddd2bf, mixed: 0xe0cfb6, work: 0xc9d1d8, shop: 0xe0c9b6, industry: 0xc4c0b9,
   school: 0xdccf9e, health: 0xdcc3c0, civic: 0xd6c9ae, station: 0xcac1b1, hotel: 0xd4c4d6,
@@ -3856,6 +3860,9 @@ const City = {
       B.push(r);
     }
     this.blds = B;
+    const real = RESIDENTS[m.base || m.key], k = real ? real / B.reduce((a, r) => a + r.res, 0) : 1;
+    for (const r of B) r.res *= k;
+    for (const zn of Z) zn.res *= k;
     // zone centres follow where the people are, not the middle of the square
     for (const zn of Z) {
       let w = 0, x = 0, z = 0;

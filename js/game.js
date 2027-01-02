@@ -10,6 +10,8 @@ const ACCESS = 600, EGRESS = 650, TRANSFER_WALK = 250;   // metres people will w
 const WALK = 1.3;                            // m/s, with streets 25% longer than the straight line
 const CAR_SHARE = 0.55;                      // share of trips where a car is at hand
 const BETA = 0.14;                           // how sharply people pick the quicker way (per minute)
+// what a ride is worth to them beside its time, in minutes: a point of a vehicle's comfort, and standing in a packed one
+const COMFORT_MIN = 0.6, PACKED_MIN = 10;
 // maps that have been enlarged: the box older saves were made on (south, west, north, east)
 const OLD_BBOX = { kosice: [48.700, 21.228, 48.738, 21.285] };
 // a point in metres from one map box's north-west corner, measured from another's
@@ -331,7 +333,7 @@ const Game = {
     const fareMin = this.fare * (tourist ? 2 : 5);
     const uWalk = -(walkT / 60) * 1.25 * W.walk - (walkT > 1800 ? (walkT - 1800) / 60 : 0);
     const uCar = carOk ? -(carT / 60 + dist / 1000 * 0.25 * 5 + 3) : -Infinity;
-    const uPt = from !== null ? -(pt / 60 * (0.9 + 0.1 * W.walk) + fareMin) + (this.rep - 50) / 8 : -Infinity;
+    const uPt = from !== null ? -(pt / 60 * (0.9 + 0.1 * W.walk) + fareMin + this.rideCost(tbl, from)) + (this.rep - 50) / 8 : -Infinity;
     const m = Math.max(uWalk, uCar, uPt);
     const eW = Math.exp(BETA * (uWalk - m)), eC = Math.exp(BETA * (uCar - m)), eP = Math.exp(BETA * (uPt - m));
     const r = R() * (eW + eC + eP);
@@ -345,6 +347,22 @@ const Game = {
       this.later(this.time + acc, rider, st);
     } else if (r < eP + eC) this.stats.car++;
     else this.stats.walk++;
+  },
+
+  // what puts people off the line they'd take from stop i, or draws them to it, in minutes: the vehicles that go by full
+  // before the queue there is through, how packed they have been on the way, and how comfortable they are
+  rideCost(tbl, i) {
+    if (tbl.next[i] === -2) i = tbl.alt[i];
+    const code = tbl.next[i], line = code >= 0 && Net.lines.find((l) => l.id === code >> 1);
+    if (!line) return 0;
+    const st = this.stopArr[i], to = this.stopArr[tbl.alt[i]], T = VEHICLES[line.model], stops = line.dirs[code & 1].stops;
+    const k = stops.findIndex((s) => s.ref === st), q = st.q.get(code);
+    if (k < 0) return 0;
+    let packed = 0;
+    for (let j = k; j < stops.length - 1 && stops[j].ref !== to; j++) packed = Math.max(packed, stops[j].load || 0);
+    const room = Math.max(T.cap * 0.05, stops[k].room === undefined ? T.cap : stops[k].room);
+    const full = Math.floor((q ? q.length : 0) / room);
+    return full * Line.headway(line) / 60 + clamp((packed - 0.6) / 0.4, 0, 1) * PACKED_MIN - T.comfort * COMFORT_MIN;
   },
 
   // riders walking to a stop appear there later
@@ -392,7 +410,8 @@ const Game = {
       for (const r of out) this.atStop(r, st);
     }
     if (!last) {
-      const q = st.q.get(line.id * 2 + v.dir);
+      const q = st.q.get(line.id * 2 + v.dir), at = d.stops[k], free = T.cap - v.load;
+      at.room = at.room === undefined ? free : lerp(at.room, free, 0.4);      // (how much room there has been here lately)
       if (q && q.length) {
         const room = T.cap - v.load;
         // only people whose stop is still ahead
@@ -420,6 +439,7 @@ const Game = {
         line.stats.loadSum += lf; line.stats.loadN++;
       }
     }
+    if (!last) d.stops[k].load = lerp(d.stops[k].load || 0, v.load / T.cap, 0.4);
     if (!on && !off && !departing && line.mode !== 'tram') return 0;     // a bus with nobody to let off or pick up drives by
     // (up steps at a high floor, each takes longer)
     return 10 + (on + off) * 1.8 * (T.high ? 1.35 : 1) / T.doors + (T.coupled ? 4 : 0);

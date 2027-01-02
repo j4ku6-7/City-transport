@@ -102,7 +102,7 @@ Real models, as they run in the game's cities: their length, sections, doors and
 Drivers cost €24 per vehicle-hour; energy is paid per kilometre, and vehicles, stops, track and wires have daily upkeep. Removed vehicles sell back for 60% of their price.
 
 ### Days, weather and reputation
-Service runs from 5:00 to midnight; at the end of each day a summary shows riders, transit share, happiness and the books for each line. Rain and snow make walking less attractive and the streets more congested. Each night your **reputation** moves towards how people liked their trips and how much of the city your stops reach.
+Service runs from 5:00 to midnight; at the end of each day a summary shows riders, transit share, happiness and the books for each line. Rain and snow make walking less attractive and the streets more congested. Each night your **reputation** moves towards how people liked their trips and how much of the city your stops reach. When they choose how to travel, people also look at the queue at the stop, how packed the vehicles on the line have been, and how comfortable they are.
 
 **You lose** if you're in debt for 3 days in a row, owe more than €150 000, or reputation falls below 15%.
 
