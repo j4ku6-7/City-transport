@@ -169,7 +169,9 @@ const City = {
       }
     };
     ahead(T.signals, (n) => { n.lit = true; });
-    ahead([...T.yield, ...T.stop], (n, k) => this.signs.add(k));
+    this.stopSigns = new Set();
+    ahead(T.yield, (n, k) => this.signs.add(k));
+    ahead(T.stop, (n, k) => { this.signs.add(k); this.stopSigns.add(k); });
   },
   // may one not turn from street e into f at junction n, by the signs there?
   banned(e, n, f, bus) {
@@ -3702,6 +3704,73 @@ const City = {
       }
       return g;
     };
+    // ---------- painted on the road ----------
+    // shapes laid on street e at s, for who drives along it (fwd) or against: each a convex outline [metres on, metres
+    // to the right]
+    const paint = (e, s, fwd, shapes) => {
+      const q0 = e.poly.at(clamp(s, 0, e.len)), sg = fwd ? 1 : -1;
+      useTile(q0.x, q0.z);
+      for (const P of shapes) {
+        const base = M.P.length / 3;
+        for (const [u, v] of P) {
+          const t = clamp(s + sg * u, 0, e.len), q = e.poly.at(t), o = sg * v, x = q.x - q.dz * o, z = q.z + q.dx * o;
+          M.P.push(x, yAt(e.bridge ? { y: q.y, b: true } : { y: this.profY(e, t), g: true, m: this.atMouth(e, t) }, x, z) + lift(e.cls) + 0.012, z);
+        }
+        for (let i = 1; i < P.length - 1; i++) {
+          const [a, b, c] = [P[0], P[i], P[i + 1]], up = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0;
+          M.I.push(base, base + (up ? i : i + 1), base + (up ? i + 1 : i));
+        }
+      }
+    };
+    const rect = (u0, u1, v0, v1) => [[u0, v0], [u0, v1], [u1, v1], [u1, v0]];
+    // the part of the road those driving into junction n along k have: [from, to], metres to the right of its middle
+    const half = (e) => [e.oneway ? 0.25 - e.width / 2 : 0.15, e.width / 2 - 0.25];
+    // a line across it where they stop (at a light or a stop sign), or the row of triangles where they give way
+    const across = (k, teeth) => {
+      const e = this.edges[k >> 1], fwd = !!(k & 1), n = fwd ? e.b : e.a, back = Signals.line(n, k);
+      if (!road(e) || e.cls === PED || e.len < back + 1) return;
+      const [v0, v1] = half(e), T = [];
+      if (!teeth) T.push(rect(-0.4, 0, v0, v1));
+      else { const m = Math.max(2, Math.floor((v1 - v0) / 0.9)), d = (v1 - v0) / m; for (let i = 0; i < m; i++) T.push([[0, v0 + d * (i + 0.18)], [0, v0 + d * (i + 0.82)], [-0.75, v0 + d * (i + 0.5)]]); }
+      paint(e, fwd ? e.len - back : back, fwd, T);
+    };
+    for (const c of Signals.ctls) for (const a of c.appr) across(a.key, false);
+    for (const k of this.signs) { const e = this.edges[k >> 1]; if (!Signals.byNode.has(k & 1 ? e.b : e.a)) across(k, !this.stopSigns.has(k)); }
+    for (const n of this.nodes) if (n.adj.some((j) => j.e.ring)) for (const j of n.adj) {
+      const k = j.e.id * 2 + (j.fwd ? 0 : 1);
+      if (!j.e.ring && !(j.e.oneway && j.fwd) && j.e.cls !== TRAMWAY && !this.signs.has(k)) across(k, true);
+    }
+    const ruled = this.map.traffic;
+    if (ruled) {
+      // zebra crossings
+      for (let i = 0; i < ruled.cross.length; i += 2) {
+        // (on the ground, where one is under a bridge)
+        const near = (d, f) => this.nearestEdge(ruled.cross[i] / 10, ruled.cross[i + 1] / 10, d, (e) => road(e) && e.cls >= 2 && e.cls <= 7 && f(e));
+        const ne = near(3, (e) => !e.bridge) || (near(20, (e) => !e.bridge) ? null : near(3, () => true));
+        if (!ne || ne.e.len < 6) continue;
+        const w = ne.e.width / 2 - 0.3, m = Math.max(3, Math.round(2 * w / 1.05)), d = 2 * w / m, T = [];
+        for (let q = 0; q < m; q++) T.push(rect(-1.6, 1.6, -w + d * (q + 0.25), -w + d * (q + 0.75)));
+        paint(ne.e, clamp(ne.s, 1.8, ne.e.len - 1.8), true, T);
+      }
+      // arrows in the lanes up to a junction (where the road is drawn with as many lanes as the signs have)
+      const ARROW = {
+        through: [rect(0, 2.6, -0.08, 0.08), [[2.5, -0.35], [2.5, 0.35], [3.9, 0]]],
+        right: [rect(0, 1.9, -0.08, 0.08), rect(1.74, 1.9, 0, 0.5), [[1.3, 0.45], [2.34, 0.45], [1.82, 1.15]]],
+      };
+      ARROW.left = ARROW.right.map((P) => P.map(([u, v]) => [u, -v]));
+      const which = (t) => (/left/.test(t) ? 'left' : /right/.test(t) ? 'right' : t === 'through' ? 'through' : null);
+      for (const [id, fw, bw] of ruled.lanes) for (const [str, fwd] of [[fw, true], [bw, false]]) {
+        const e = this.edges[id], L = str ? str.split('|') : [];
+        if (!e || !road(e) || L.length < 2 || e.cls > 6) continue;
+        const n = fwd ? e.b : e.a, back = Signals.ways(n) ? Signals.line(n, id * 2 + (fwd ? 1 : 0)) : 0, all = lanesOf(e.cls, e.lanes, e.oneway);
+        if (!back || e.len < back + 9 || (e.oneway ? all : Math.round(all / 2)) !== L.length) continue;
+        const [v0, v1] = half(e), d = (v1 - v0) / L.length;
+        L.forEach((l, i) => {
+          const T = [...new Set(l.split(';').map(which))].filter((t) => t && !/merge/.test(l)).flatMap((t) => ARROW[t]).map((P) => P.map(([u, v]) => [u, v + v0 + d * (i + 0.5)]));
+          if (T.length) paint(e, fwd ? e.len - back - 7.5 : back + 7.5, fwd, T);
+        });
+      }
+    }
     const off = (f, u) => ({ polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: u });
     const rankMat = [0, 1, 2, 3, 4].map((r) => new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-2 - r, -4 - 2 * r) }));
     const vergeMat = new THREE.MeshLambertMaterial({ vertexColors: true, ...off(-1.5, -3) });
