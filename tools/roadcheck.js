@@ -51,7 +51,7 @@ rep('bridge clearance over road <4.2 m',low.sort((a,b)=>a[0]-b[0]),([d,p,q,x,z])
 // 7 roads through buildings
 const bl=map.buildings.filter(b=>map.bclasses[b[0]]!==undefined).map(b=>{const P=[];for(let i=2;i<b.length;i+=2)P.push([b[i]/10,b[i+1]/10]);return P;});const bg=new Map();bl.forEach((P,i)=>{const xs=P.map(p=>p[0]),zs=P.map(p=>p[1]);for(let x=Math.floor(Math.min(...xs)/40);x<=Math.floor(Math.max(...xs)/40);x++)for(let z=Math.floor(Math.min(...zs)/40);z<=Math.floor(Math.max(...zs)/40);z++){const k=x*1e5+z;(bg.get(k)||bg.set(k,[]).get(k)).push(i);}});
 const ins=(P,x,z)=>{let c=false;for(let i=0,j=P.length-1;i<P.length;j=i++)if((P[i][1]>z)!==(P[j][1]>z)&&x<(P[j][0]-P[i][0])*(z-P[i][1])/(P[j][1]-P[i][1])+P[i][0])c=!c;return c;};
-const hit=(x,z)=>(bg.get(Math.floor(x/40)*1e5+Math.floor(z/40))||[]).some(i=>ins(bl[i],x,z));
+const hit=(x,z)=>(bg.get(Math.floor(x/40)*1e5+Math.floor(z/40))||[]).some(i=>!(City.open&&City.open.has(i))&&ins(bl[i],x,z));         // (not those with an opening for the street, or a roof on posts)
 const th=[],ed=[];for(const e of E){if(!isR(e)||e.tunnel||e.bridge)continue;let c=0,w=0;for(let s=1;s<e.len;s+=2){const q=e.poly.at(s);if(hit(q.x,q.z))c+=2;else for(const sd of[-1,1])if(hit(q.x-q.dz*sd*(e.width/2-.3),q.z+q.dx*sd*(e.width/2-.3))){w+=2;break;}}if(c>=4)th.push([c,e]);if(w>=6)ed.push([w,e]);}
 th.sort((a,b)=>b[0]-a[0]);ed.sort((a,b)=>b[0]-a[0]);rep('street centre runs through a building >=4m',th,([c,e])=>c+'m '+nm(e)+' '+mid(e));console.log('   of class<=6:',th.filter(t=>t[1].cls<=6).length);rep('asphalt edge cuts into buildings >=6m',ed,([c,e])=>c+'m w='+e.width.toFixed(1)+' '+nm(e)+' '+mid(e));console.log('   of class<=6:',ed.filter(t=>t[1].cls<=6).length);
 // ---------- intersections

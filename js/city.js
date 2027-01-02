@@ -113,6 +113,7 @@ const City = {
     });
     this.evenLanes();
     this.roundCorners();
+    this.clearStreets();
     for (const e of this.edges) this.edgeHeights(e);
     // earth ramps up to the bridges, then the heights again on top of them, then the bridge decks
     this._obst = null;
@@ -207,6 +208,68 @@ const City = {
     if (j < P.length - 1) { const p = edge(P[j], P[j + 1]); out.push(p); e.b = end(p); }
     if (out.length < 2) out.push({ ...out[0], x: out[0].x + 0.5 });
     e.pts = out;
+  },
+  // the buildings by 40 m cell, and the one at (x, z): its place in the list, or -1 (but: those to look through)
+  houseAt(x, z, but) {
+    const G = 40;
+    if (!this.houseGrid) {
+      const grid = this.houseGrid = new Map();
+      this.map.buildings.forEach((b, i) => {
+        let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+        for (let k = 2; k < b.length; k += 2) { x0 = Math.min(x0, b[k]); x1 = Math.max(x1, b[k]); z0 = Math.min(z0, b[k + 1]); z1 = Math.max(z1, b[k + 1]); }
+        for (let gi = Math.floor(x0 / 10 / G); gi <= Math.floor(x1 / 10 / G); gi++) for (let gj = Math.floor(z0 / 10 / G); gj <= Math.floor(z1 / 10 / G); gj++) {
+          const k = gi * 100000 + gj; let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(i);
+        }
+      });
+    }
+    for (const i of this.houseGrid.get(Math.floor(x / G) * 100000 + Math.floor(z / G)) || []) {
+      if (but && but.has(i)) continue;
+      const b = this.map.buildings[i], X = x * 10, Z = z * 10;
+      let c = false;
+      for (let k = 2, j = b.length - 2; k < b.length; j = k, k += 2) if ((b[k + 1] > Z) !== (b[j + 1] > Z) && X < (b[j] - b[k]) * (Z - b[k + 1]) / (b[j + 1] - b[k + 1]) + b[k]) c = !c;
+      if (c) return i;
+    }
+    return -1;
+  },
+  // No street runs into a house. open: the buildings with a street through or under them: { roof: true }, a roof on
+  // posts, or { ways: [[street, from, to] ...] }, where it goes through (an opening is left there). Where houses merely
+  // stand close, the street is as narrow as it must be there (not under 3.5 m, on a main road 5 m)
+  clearStreets() {
+    const open = this.open = new Map(), T = this.map.traffic;
+    this.houseGrid = null;
+    for (const r of (T && T.roofs) || []) {
+      let x = 0, z = 0; for (let i = 0; i < r.length; i += 2) { x += r[i] * 20 / r.length; z += r[i + 1] * 20 / r.length; }
+      // (the building that roof is: the one with its outline)
+      const box = (L, k0) => { let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity; for (let k = k0; k < L.length; k += 2) { a = Math.min(a, L[k]); b = Math.max(b, L[k]); c = Math.min(c, L[k + 1]); d = Math.max(d, L[k + 1]); } return [a, b, c, d]; }, q = box(r, 0);
+      for (let but = new Set(), i; (i = this.houseAt(x / 10 || 0, z / 10 || 0, but)) >= 0; but.add(i)) if (box(this.map.buildings[i], 2).every((v, k) => Math.abs(v - q[k]) < 12)) { open.set(i, { roof: true }); break; }
+    }
+    const streets = this.edges.filter((e) => e.cls !== PED && e.cls !== TRAMWAY && !e.tunnel);
+    const at = (e, s, o) => { const q = e.poly.at(s); return [q.x - q.dz * o, q.z + q.dx * o]; };
+    for (const e of streets) {
+      e.poly = new Polyline(e.pts); e.len = e.poly.len;
+      const runs = new Map();
+      for (let s = 1; s < e.len; s += 1.5) {
+        const i = this.houseAt(...at(e, s, 0));
+        if (i < 0) continue;
+        const g = runs.get(i); if (g) g[2] = s; else runs.set(i, [e, s, s]);
+      }
+      for (const [i, g] of runs) {
+        if (g[2] - g[1] < 1.4) continue;
+        const o = open.get(i) || { ways: [] };
+        if (o.ways) o.ways.push(g);
+        open.set(i, o);
+      }
+    }
+    for (const e of streets) {
+      const w = e.width / 2, min = Math.min(w, e.oneway ? 1.75 : e.cls >= 5 ? 1.8 : 2.5), STEP = 0.25, cut = new Float64Array(Math.ceil((w - min) / STEP) + 1);
+      if (w <= min || e.bridge) continue;
+      for (let s = 1; s < e.len; s += 2) {
+        for (let k = 0; k < cut.length; k++) { const o = min + k * STEP; if (this.houseAt(...at(e, s, o), open) >= 0 || this.houseAt(...at(e, s, -o), open) >= 0) { for (; k < cut.length; k++) cut[k] += 2; } }
+      }
+      let k = cut.length - 1;
+      while (k > 0 && cut[k] > 3) k--;
+      if (k < cut.length - 1) e.width = Math.max(2 * min, 2 * (min + k * STEP) - 0.2);
+    }
   },
   // The data counts the lanes of every short piece of a road (a turning lane here, a bus bay there), and a road drawn
   // so bulges out and in again every few dozen metres. So along a road, a stretch shorter than SHORT takes the lanes of
@@ -2605,7 +2668,7 @@ const City = {
       for (let k = 0; k <= n; k++) {
         const s = s0 + (s1 - s0) * k / n, q = e.poly.at(s), o = side * (w + widening(e, s) + 1.1), x = q.x - q.dz * o, z = q.z + q.dx * o, y = lvl(e, s);
         const ne = nearAt(x, z, y);
-        const ok = !(ne && ne.d < ne.e.width / 2 + 0.9) && !inJunction(x, z, y) && !this.tracksNear(x, z, q.dx, q.dz, 2.2).some((t) => !(Math.abs(t.y - y) > 2.5));
+        const ok = !(ne && ne.d < ne.e.width / 2 + 0.9) && !inJunction(x, z, y) && this.houseAt(x, z, this.open) < 0 && !this.tracksNear(x, z, q.dx, q.dz, 2.2).some((t) => !(Math.abs(t.y - y) > 2.5));
         if (ok) { if (start === null) start = s; last = s; }
         if ((!ok || k === n) && start !== null) { if (last - start >= 8) runs.push([start, last]); start = null; }
       }
@@ -3850,7 +3913,44 @@ const City = {
     let pos, nor, col;
     const c = new THREE.Color(), roofC = new THREE.Color(), tile = new THREE.Color(0xa65a44), grey = new THREE.Color(0x8f9296);
     const red = { zilina: 0.45, kosice: 0.45, praha: 0.6, innsbruck: 0.25, bern: 0.55, lausanne: 0.4 }[m.base || m.key] ?? 0.35;
-    for (const b of m.buildings) {
+    // a block on the outline P from y0 up to y1: its walls, and its top (lid) and underside (under) if they show
+    const block = (P, sgn, y0, y1, lid, under) => {
+      const n = P.length;
+      for (let i = 0; i < n; i++) {
+        const p = P[i], q = P[(i + 1) % n], dx = q.x - p.x, dz = q.z - p.z, L = Math.hypot(dx, dz) || 1;
+        const nx = sgn * dz / L, nz = -sgn * dx / L;
+        // e1 × up = (-dz, 0, dx); outward is (nx, nz): pick the winding that faces out
+        const flip = (-dz * nx + dx * nz) < 0;
+        const order = flip ? [[p, y0], [q, y1], [q, y0], [p, y0], [p, y1], [q, y1]]
+                           : [[p, y0], [q, y0], [q, y1], [p, y0], [q, y1], [p, y1]];
+        const shade = 0.86 + 0.14 * Math.abs(nx);           // a little variation between façades
+        for (const [pt, y] of order) {
+          pos.push(pt.x, y, pt.z); nor.push(nx, 0, nz);
+          const f = y === y0 ? 0.82 : 1;
+          col.push(c.r * shade * f, c.g * shade * f, c.b * shade * f);
+        }
+      }
+      if (!lid && !under) return;
+      const tris = THREE.ShapeUtils.triangulateShape(P.map((p) => new THREE.Vector2(p.x, p.z)), []);
+      for (const [i, j, k] of tris) {
+        const a = P[i], bb = P[j], cc = P[k];
+        const up = (bb.z - a.z) * (cc.x - a.x) - (bb.x - a.x) * (cc.z - a.z) > 0;
+        if (lid) for (const p of (up ? [a, bb, cc] : [a, cc, bb])) { pos.push(p.x, y1, p.z); nor.push(0, 1, 0); col.push(roofC.r, roofC.g, roofC.b); }
+        if (under) for (const p of (up ? [a, cc, bb] : [a, bb, cc])) { pos.push(p.x, y0, p.z); nor.push(0, -1, 0); col.push(c.r * 0.7, c.g * 0.7, c.b * 0.7); }
+      }
+    };
+    // what of the outline P lies further than h to one side (sd) of the line through (x, z) along (dx, dz)
+    const beside = (P, x, z, dx, dz, h, sd) => {
+      const d = (p) => sd * ((p.x - x) * -dz + (p.z - z) * dx) - h, out = [];
+      P.forEach((p, i) => {
+        const q = P[(i + 1) % P.length], a = d(p), b = d(q);
+        if (a >= 0) out.push(p);
+        if (a >= 0 !== b >= 0) { const t = a / (a - b); out.push({ x: lerp(p.x, q.x, t), z: lerp(p.z, q.z, t) }); }
+      });
+      return out.length >= 3 ? out : null;
+    };
+    const post = (x, z, y0, y1) => block([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => ({ x: x + a * 0.17, z: z + b * 0.17 })), 1, y0, y1);
+    m.buildings.forEach((b, at) => {
       const cls = m.bclasses[b[0]], h = b[1] / 10, n = (b.length - 2) / 2;
       const P = [];
       for (let i = 0; i < n; i++) P.push({ x: b[2 + 2 * i] / 10, z: b[3 + 2 * i] / 10 });
@@ -3870,27 +3970,34 @@ const City = {
       const tiled = (cls === 'home' || cls === 'mixed' || cls === 'civic') && h < 26 && Math.abs(A) < 2500 && rnd() < red;
       roofC.copy(tiled ? tile : grey).multiplyScalar(0.9 + rnd() * 0.15);
       if (!tiled && cls !== 'none') roofC.lerp(c, 0.45);
-      for (let i = 0; i < n; i++) {
-        const p = P[i], q = P[(i + 1) % n], dx = q.x - p.x, dz = q.z - p.z, L = Math.hypot(dx, dz) || 1;
-        const nx = sgn * dz / L, nz = -sgn * dx / L;
-        // e1 × up = (-dz, 0, dx); outward is (nx, nz): pick the winding that faces out
-        const flip = (-dz * nx + dx * nz) < 0;
-        const order = flip ? [[p, base], [q, top], [q, base], [p, base], [p, top], [q, top]]
-                           : [[p, base], [q, base], [q, top], [p, base], [q, top], [p, top]];
-        const shade = 0.86 + 0.14 * Math.abs(nx);           // a little variation between façades
-        for (const [pt, y] of order) {
-          pos.push(pt.x, y, pt.z); nor.push(nx, 0, nz);
-          const f = y === base ? 0.82 : 1;
-          col.push(c.r * shade * f, c.g * shade * f, c.b * shade * f);
+      const o = this.open.get(at);
+      if (!o) { block(P, sgn, base, top, true); return; }
+      // over a street: how high the street is there, and so the underside
+      let road = -Infinity;
+      for (const [e, s0, s1] of o.ways || []) for (let s = s0; s <= s1; s += 3) road = Math.max(road, e.bridge ? e.poly.at(s).y : this.profY(e, s));
+      if (o.roof) for (const p of P) { const ne = this.nearestEdge(p.x, p.z, 8, (e) => e.cls !== PED && e.cls !== TRAMWAY && !e.bridge); if (ne && ne.d < ne.e.width / 2 + 2) road = Math.max(road, this.profY(ne.e, ne.s)); }
+      const y0 = Math.max(o.roof ? top - 0.45 : 0, road + ((o.ways || []).some(([e]) => e.wire0) ? 6.6 : 4.7)), long = (o.ways || []).some(([, s0, s1]) => s1 - s0 > 25);
+      block(P, sgn, y0, Math.max(top, y0 + 0.45), true, true);
+      if (o.roof || long) {
+        // on posts: at its corners and along its sides, none in a street
+        for (let i = 0; i < n; i++) {
+          const p = P[i], q = P[(i + 1) % n], L = Math.hypot(q.x - p.x, q.z - p.z), k = Math.ceil(L / 9);
+          if (L < 2) continue;
+          for (let t = 0; t < k; t++) {
+            const x = lerp(p.x, q.x, (t + 0.04) / k), z = lerp(p.z, q.z, (t + 0.04) / k), ne = this.nearestEdge(x, z, 14, (e) => e.cls !== PED && !e.tunnel && !e.bridge);
+            if (!ne || ne.d > ne.e.width / 2 + 0.4) post(x, z, Terrain.height(x, z) - 0.5, y0);
+          }
         }
+        return;
       }
-      const tris = THREE.ShapeUtils.triangulateShape(P.map((p) => new THREE.Vector2(p.x, p.z)), []);
-      for (const [i, j, k] of tris) {
-        const a = P[i], bb = P[j], cc = P[k];
-        const up = (bb.z - a.z) * (cc.x - a.x) - (bb.x - a.x) * (cc.z - a.z) > 0;
-        for (const p of (up ? [a, bb, cc] : [a, cc, bb])) { pos.push(p.x, top, p.z); nor.push(0, 1, 0); col.push(roofC.r, roofC.g, roofC.b); }
+      // its ground floor either side of the way through
+      let parts = [P];
+      for (const [e, s0, s1] of o.ways) {
+        const a = e.poly.at(s0), b = e.poly.at(Math.max(s1, s0 + 0.5)), L = Math.hypot(b.x - a.x, b.z - a.z) || 1, dx = (b.x - a.x) / L, dz = (b.z - a.z) / L;
+        parts = parts.flatMap((q) => [1, -1].map((sd) => beside(q, a.x, a.z, dx, dz, e.width / 2 + 0.5, sd))).filter(Boolean);
       }
-    }
+      for (const q of parts) block(q, sgn, base, y0);
+    });
     const grp = new THREE.Group(), mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     for (const bk of buckets.values()) {
       const g = new THREE.BufferGeometry();

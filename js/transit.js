@@ -78,7 +78,7 @@ const STOP_GAP = 60;               // metres between stops on the same street
 const LAYOVER = 150;               // seconds at least at each end of a line
 const LINE_COLORS = ['#e0393e', '#1f6feb', '#2fae5a', '#ff9f1a', '#9b4dff', '#00a3a3', '#d6336c', '#795548', '#5c7cfa', '#f06595', '#20c997', '#495057'];
 const SELL_BACK = 0.6;             // vehicles sell for this share of their price
-const laneOffset = (e) => clamp(e.width / 4, 1.6, 3.4);
+const laneOffset = (e) => Math.min(clamp(e.width / 4, 1.6, 3.4), e.width / 2 - 0.9);       // (on a lane as wide as one car, in its middle)
 // new tram track goes down the middle of the street, as on most real tramways: two tracks 3.2 m apart
 const TRACK_GAP = 1.6;
 
