@@ -702,7 +702,7 @@ const City = {
         if (y >= now - 0.2 || (was && y >= was[2])) return;
         // (no deeper than it can climb out of again on either side)
         const e = ne.e, h = half / Math.max(0.4, Math.abs(c.dx * q.dz - c.dz * q.dx)), room = Math.min(ne.s + alone(e.a, e), e.len - ne.s + alone(e.b, e)) - h;
-        low.set(e, [ne.s, h, Math.max(y, now - Math.min(5, Math.max(0, room) * this.GRADE[e.cls] * 0.75))]);
+        low.set(e, [ne.s, h, Math.max(y, now - Math.min(5, Math.max(0, room) * Math.min(0.12, this.GRADE[e.cls]) * 0.75))]);
       });
       for (const [e, d] of low) { if (!sink.has(e.id)) sink.set(e.id, []); sink.get(e.id).push(d); }
     }
@@ -2606,11 +2606,30 @@ const City = {
         const run0 = i;
         while (i + 1 < pts.length && (need[i] || need[i + 1] || need[i + 2])) i++;
         if (i === run0) continue;
-        const base = B.P.length / 3, n = i - run0 + 1;
-        for (let f = 0; f < 2; f++) for (let k = run0; k <= i; k++) {
-          const [x, fy, z] = foot[k], y = yAt(pts[k], x, z) + top;
-          push(x, y, z); push(x, Math.min(fy, y), z);
+        const n = i - run0 + 1;
+        // (the ground beside it drops in slanting triangles up to LEDGE wide, a row of teeth: so the wall stands out
+        // beyond them, as far as the lower street leaves room, with a ledge on top)
+        const LEDGE = 3.6, out = [];
+        for (let k = run0; k <= i; k++) {
+          const [rx, rz] = norm(pts, k, ends), [x, , z] = foot[k];
+          let t = 0;
+          for (; t < LEDGE; t += 0.2) {
+            const X = x + rx * sd * (t + 0.2), Z = z + rz * sd * (t + 0.2), ne = this.nearestEdge(X, Z, 14, (e) => road(e) && !e.bridge && e.cls !== PED);
+            if (ne && ne.d < ne.e.width / 2 + 0.25) break;
+          }
+          out.push(t);
         }
+        const room = out.map((_, k) => Math.min(...out.slice(Math.max(0, k - 2), k + 3)) * Math.min(1, Math.min(k, n - 1 - k) / 1.5));
+        const wallAt = [];
+        for (let k = run0; k <= i; k++) {
+          const [rx, rz] = norm(pts, k, ends), t = room[k - run0], [x, fy, z] = foot[k], X = x + rx * sd * t, Z = z + rz * sd * t;
+          wallAt.push([x, z, X, Z, yAt(pts[k], x, z) + top, Math.min(fy, gy(X, Z) - 0.8)]);
+        }
+        const lid = B.P.length / 3;
+        for (const [x, z, X, Z, y] of wallAt) { push(x, y - 0.02, z); push(X, y - 0.02, Z); }
+        for (let k = 0; k < n - 1; k++) { const a = lid + 2 * k; if (sd > 0) B.I.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); else B.I.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+        const base = B.P.length / 3;
+        for (let f = 0; f < 2; f++) for (const [, , x, z, y, fy] of wallAt) { push(x, y, z); push(x, Math.min(fy, y), z); }
         const back = base + 2 * n;
         for (let k = 0; k < n - 1; k++) { const a = base + 2 * k, b = back + 2 * k; B.I.push(a, a + 1, a + 2, a + 1, a + 3, a + 2, b, b + 2, b + 1, b + 1, b + 2, b + 3); }
       }
