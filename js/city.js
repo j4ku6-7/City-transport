@@ -2155,19 +2155,21 @@ const City = {
 
   // shortest drive from one point on a street to another: [{ e, s0, s1 }] (s1 < s0 = against the edge), or null.
   // dir (optional): true / false to set off along from.e forward / backward only (a tram can't turn round at a
-  // stop). Trams don't turn sharper than a tram can at a junction (nor reverse through a switch): for them the
-  // search goes by the street arrived on, not just the junction.
-  route(mode, from, to, has, dir) {
+  // stop, nor a bus). Trams don't turn sharper than a tram can at a junction (nor reverse through a switch), and nothing
+  // turns back into the street it came along, or otherwise than the signs allow: so the search goes by the street
+  // arrived on, not just the junction. spin: a bus may turn round on the spot (where there is no other way).
+  // end: to arrive at to.e's stop going along it (true) or against it (false) only
+  route(mode, from, to, has, dir, spin, end) {
     // has.require(e), if given, keeps the route to streets that pass it (trams: only where there is track)
     const req = has && has.require, use = (e, f) => this.canUse(mode, e, f) && (!req || req(e));
     const fwdOk = (e) => use(e, true), revOk = (e) => use(e, false);
     if (from.e === to.e) {
-      if (to.s >= from.s && fwdOk(from.e) && dir !== false) return [{ e: from.e, s0: from.s, s1: to.s }];
-      if (to.s < from.s && revOk(from.e) && dir !== true) return [{ e: from.e, s0: from.s, s1: to.s }];
+      if (to.s >= from.s && fwdOk(from.e) && dir !== false && end !== false) return [{ e: from.e, s0: from.s, s1: to.s }];
+      if (to.s < from.s && revOk(from.e) && dir !== true && end !== true) return [{ e: from.e, s0: from.s, s1: to.s }];
     }
     const turns = mode === 'tram';
     // a state: at a junction, arrived along j (j.to is the junction); keyed by the junction, or for trams by the street too
-    const key = (n, e, fwd) => (turns ? (e ? e.id * 2 + (fwd ? 1 : 0) : -1 - n.id) : n.id);
+    const key = (n, e, fwd) => (e ? e.id * 2 + (fwd ? 1 : 0) : -1 - n.id);
     const dist = new Map(), prev = new Map(), heap = new Heap(), goal = to;
     const H = (n) => Math.hypot(n.x - goal.x, n.z - goal.z) / 22;
     const fe = from.e;
@@ -2194,7 +2196,14 @@ const City = {
       if (!stuck.has(k)) stuck.set(k, !(fwd ? e.b : e.a).adj.some((j) => real(j.e) && use(j.e, j.fwd) && !tooSharp(e, fwd, j.e, j.fwd)));
       return stuck.get(k);
     };
-    const sharp = (e, fwd, f, ffwd) => turns && tooSharp(e, fwd, f, ffwd) && !(real(e) && real(f) && noWayOn(e, fwd));
+    // (a bus: not back the way it came, but for a dead end, nor into the other carriageway beside it)
+    const sharp = (e, fwd, f, ffwd) => {
+      if (turns) return tooSharp(e, fwd, f, ffwd) && !(real(e) && real(f) && noWayOn(e, fwd));
+      if (spin) return false;
+      if (f === e) return ffwd !== fwd;
+      const u = this.leaveDir(e, !fwd), v = this.leaveDir(f, ffwd);
+      return u[0] * v[0] + u[1] * v[1] > 0.94;
+    };
     let bestEnd = null, bestCost = Infinity;
     const done = new Set();
     while (heap.size) {
@@ -2204,8 +2213,8 @@ const City = {
       const dn = dist.get(st.k);
       if (dn + H(n) >= bestCost) break;
       // arriving on the target edge
-      if (n === te.a && fwdOk(te) && !sharp(st.e, st.fwd, te, true)) { const c = dn + this.edgeCost(mode, te, has) * to.s / (te.len || 1); if (c < bestCost) { bestCost = c; bestEnd = { st, fwd: true }; } }
-      if (n === te.b && revOk(te) && !sharp(st.e, st.fwd, te, false)) { const c = dn + this.edgeCost(mode, te, has) * (te.len - to.s) / (te.len || 1); if (c < bestCost) { bestCost = c; bestEnd = { st, fwd: false }; } }
+      if (n === te.a && end !== false && fwdOk(te) && !sharp(st.e, st.fwd, te, true)) { const c = dn + this.edgeCost(mode, te, has) * to.s / (te.len || 1); if (c < bestCost) { bestCost = c; bestEnd = { st, fwd: true }; } }
+      if (n === te.b && end !== true && revOk(te) && !sharp(st.e, st.fwd, te, false)) { const c = dn + this.edgeCost(mode, te, has) * (te.len - to.s) / (te.len || 1); if (c < bestCost) { bestCost = c; bestEnd = { st, fwd: false }; } }
       for (const j of n.adj) {
         if (!use(j.e, j.fwd) || sharp(st.e, st.fwd, j.e, j.fwd)) continue;
         const c = dn + this.edgeCost(mode, j.e, has), k = key(j.to, j.e, j.fwd);

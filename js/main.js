@@ -1291,6 +1291,7 @@ const App = {
           if (p.trackLen) parts.push(`<span class="warn">${(p.trackLen / 1000).toFixed(2)} km of new track</span>`);
           if (p.wireLen) parts.push(`<span class="warn">${(p.wireLen / 1000).toFixed(2)} km of overhead wire and supports (${money(p.wireLen * WIRE_COST + p.poleCost)})</span>`);
           if (c.n) parts.push(`${c.n} vehicles`);
+          if (p.spins.length) parts.push(`<span class="warn">⚠ has to turn round on the spot at ${esc(p.spins[0].name || 'a new stop')}${p.spins.length > 1 ? ` and ${p.spins.length - 1} more` : ''}</span>`);
           const what = parts.length ? ` · ${parts.join(', ')}` : '';
           h += d.planned ? `${what} · <b class="plan">📐 plan: free</b> (${money(c.total)} to build now)` : `${what} · <b class="${Game.money >= c.total ? 'good' : 'bad'}">${money(c.total)}</b>`;
         }
@@ -1331,7 +1332,8 @@ const App = {
     if (!Net.lines.includes(l)) { this.closePanels(); return; }
     const T = VEHICLES[l.model], S = l.stats, r = UI.row;
     $('#lp-badge').textContent = l.name; $('#lp-badge').style.background = l.color;
-    $('#lp-type').innerHTML = `${MODES[l.mode].icon} ${MODES[l.mode].name} line` + (l.down ? `<br><span class="neg">Stopped: ${esc(l.down)}.</span>` : '');
+    $('#lp-type').innerHTML = `${MODES[l.mode].icon} ${MODES[l.mode].name} line` + (l.down ? `<br><span class="neg">Stopped: ${esc(l.down)}.</span>` : '') +
+      (l.spins && l.spins.length ? `<br><span class="small neg">⚠ Has to turn round on the spot at ${l.spins.slice(0, 3).map(esc).join(', ')}${l.spins.length > 3 ? ` and ${l.spins.length - 3} more` : ''}: no other way out of there.</span>` : '');
     $('#lp-poles').hidden = l.mode === 'bus';
     const a = Net.stops.get(l.stops[0]).name, b = Net.stops.get(l.stops[l.stops.length - 1]).name;
     $('#lp-route').innerHTML = `<b>${esc(a)}</b> ⇄ <b>${esc(b)}</b> · ${l.stops.length} stops · ${(l.dirs[0].len / 1000).toFixed(1)} km`;

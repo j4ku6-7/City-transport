@@ -170,19 +170,35 @@ const Net = {
     const len = (r) => r.reduce((s, p) => s + Math.abs(p.s1 - p.s0), 0);
     // skip = may leave out a middle stop whose leg would be a long detour (one-way streets): the line then
     // serves it in one direction only, and takes a parallel street the other way, as real lines do
-    // (a tram goes on from a stop the way it came in, if it can: it can't turn round there)
-    const leg = (a, b, arr) => (arr === undefined ? City.route(mode, a, b, has) : City.route(mode, a, b, has, arr) || City.route(mode, a, b, has));
+    // (it goes on from a stop the way it came in: round the block, if it has to come back. Only where there is no such
+    // way does a bus turn round on the spot, or a tram at its stop)
+    const leg = (a, b, arr, c) => {
+      const r = City.route(mode, a, b, has, arr);
+      if (r) {
+        // (a bus that could only go on from b the long way round, or not at all, comes to b from the other side if that
+        // makes the two legs shorter)
+        if (mode === 'tram' || !c) return r;
+        const on = (q) => { const p = q.length && City.route(mode, b, c, has, q[q.length - 1].s1 >= q[q.length - 1].s0); return p ? len(p) : 1e5; };
+        const straight = Math.hypot(c.x - b.x, c.z - b.z), l = on(r);
+        if (!r.length || l <= Math.max(1.6 * straight, straight + 250)) return r;
+        const o = City.route(mode, a, b, has, arr, false, !(r[r.length - 1].s1 >= r[r.length - 1].s0));
+        return o && len(o) + on(o) < len(r) + l ? o : r;
+      }
+      const t = arr === undefined && mode === 'tram' ? null : City.route(mode, a, b, has, undefined, true);
+      if (t && mode !== 'tram') t.spin = a;
+      return t;
+    };
     const legs = (order, skip) => {
       const pieces = [], stopS = [0], kept = [order[0]];
       let arr;
       for (let i = 0; i < order.length - 1;) {
         const a = pos[order[i]];
-        let j = i + 1, r = leg(a, pos[order[j]], arr);
+        let j = i + 1, r = leg(a, pos[order[j]], arr, pos[order[j + 1]]);
         if (skip) {
           while (j < order.length - 1) {
             const b = pos[order[j]], straight = Math.hypot(b.x - a.x, b.z - a.z);
             if (r && len(r) <= Math.max(2.2 * straight, straight + 500)) break;
-            const r2 = leg(a, pos[order[j + 1]], arr);
+            const r2 = leg(a, pos[order[j + 1]], arr, pos[order[j + 2]]);
             if (!r2) break;
             const c = pos[order[j + 1]];
             if (r && len(r2) > len(r)) break;          // skipping doesn't help
@@ -191,7 +207,8 @@ const Net = {
           }
         }
         if (!r) return { fail: [order[i], order[j]] };
-        if (mode === 'tram' && r.length) arr = r[r.length - 1].s1 >= r[r.length - 1].s0;
+        if (r.length) arr = r[r.length - 1].s1 >= r[r.length - 1].s0;
+        if (r.spin && !out.spins.includes(refs[order[i]])) out.spins.push(refs[order[i]]);
         pieces.push(...r);
         stopS.push(stopS[stopS.length - 1] + len(r));
         kept.push(order[j]);
@@ -202,7 +219,7 @@ const Net = {
     // a via point with only: 0 steers just the way out, only: 1 just the way back (else both)
     const all = [...refs.keys()];
     const fwd = all.filter((i) => !(refs[i].via && refs[i].only === 1)), back = all.filter((i) => !(refs[i].via && refs[i].only === 0)).reverse();
-    out.oneWay = [];
+    out.oneWay = []; out.spins = [];
     for (const order of [fwd, back]) {
       const L = legs(order, order === back && mode !== 'tram');
       if (L.fail) {
@@ -480,7 +497,7 @@ const Line = {
   route(line) {
     const plan = Net.planLine(line.mode, Net.lineRefs(line), line.model);
     if (!plan.ok) return false;
-    line.dirs = plan.dirs;
+    line.dirs = plan.dirs; line.spins = plan.spins.map((r) => r.name || 'a via point');
     line.ride = [Net.rideTimes(line, 0), Net.rideTimes(line, 1)];
     line.cycle = line.ride[0][line.ride[0].length - 1] + line.ride[1][line.ride[1].length - 1] + 2 * LAYOVER;
     return true;
