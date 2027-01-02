@@ -106,8 +106,9 @@ const City = {
         id, a: A, b: B, cls, oneway: !!(flags & 1), bridge, tunnel, track0: !!(flags & 8), wire0: !!(flags & 16), tramOnly: !!(flags & 32),
         name: map.names[nameIdx] || '', lanes, pts, width: streetWidth(cls, lanes, !!(flags & 1), !!(flags & 40)),
       };
+      this.clipToMap(e);
       this.edgeHeights(e);
-      A.adj.push({ e, to: B, fwd: true }); B.adj.push({ e, to: A, fwd: false });
+      if (!e.gone) { e.a.adj.push({ e, to: e.b, fwd: true }); e.b.adj.push({ e, to: e.a, fwd: false }); }
       return e;
     });
     this.evenLanes();
@@ -184,6 +185,29 @@ const City = {
   // track only passes near a street (across a roundabout) it was cut there and both pieces went out to that
   // junction and back: a spike, which trams would turn round in. Such pairs are joined to each other instead, at
   // a node of their own where the track is. Returns the edge records (changed ones copied; ids unchanged).
+  // A street that runs off the map ends at its edge, where the ground does; one that leaves and comes back keeps to the
+  // edge meanwhile. One wholly off it is gone (e.gone: joined to nothing, and like a tunnel not drawn; it keeps its
+  // place in the list, as saves count on)
+  clipToMap(e) {
+    const W = Terrain.W, D = Terrain.D, P = e.pts, inside = (p) => p.x >= 0 && p.z >= 0 && p.x <= W && p.z <= D;
+    if (P.every(inside)) return;
+    const hold = (p) => ({ x: clamp(p.x, 0, W), z: clamp(p.z, 0, D) });
+    // where the way from p (on the map) to q (off it) crosses the edge
+    const edge = (p, q) => {
+      let t = 1;
+      for (const [a, b, M] of [[p.x, q.x, W], [p.z, q.z, D]]) { if (b < 0) t = Math.min(t, a / (a - b)); if (b > M) t = Math.min(t, (M - a) / (b - a)); }
+      return hold({ x: lerp(p.x, q.x, t), z: lerp(p.z, q.z, t) });
+    };
+    const end = (p) => { const n = { id: this.nodes.length, x: p.x, z: p.z, y: Terrain.height(p.x, p.z), adj: [], signal: false }; this.nodes.push(n); return n; };
+    let i = P.findIndex(inside), j = P.length - 1;
+    while (j >= 0 && !inside(P[j])) j--;
+    if (i < 0) { e.gone = e.tunnel = true; const p = hold(P[0]); e.pts = [p, { x: p.x + (p.x > W / 2 ? -1 : 1), z: p.z }]; return; }
+    const out = P.slice(i, j + 1).map(hold);
+    if (i > 0) { const p = edge(P[i], P[i - 1]); out.unshift(p); e.a = end(p); }
+    if (j < P.length - 1) { const p = edge(P[j], P[j + 1]); out.push(p); e.b = end(p); }
+    if (out.length < 2) out.push({ ...out[0], x: out[0].x + 0.5 });
+    e.pts = out;
+  },
   // The data counts the lanes of every short piece of a road (a turning lane here, a bus bay there), and a road drawn
   // so bulges out and in again every few dozen metres. So along a road, a stretch shorter than SHORT takes the lanes of
   // the longer one beside it; and where the count does change, it does so on a piece long enough to widen gently on.
@@ -264,6 +288,7 @@ const City = {
     for (const e of this.edges) {
       if (e.tramOnly) continue;
       e.pts = line(raw.get(e), ends.get(e.id * 2), ends.get(e.id * 2 + 1));
+      for (const p of e.pts) { p.x = clamp(p.x, 0, Terrain.W); p.z = clamp(p.z, 0, Terrain.D); }      // (no curve out over the map's edge)
     }
   },
 
