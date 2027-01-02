@@ -611,7 +611,7 @@ const Game = {
   // ---------- save ----------
   serialize() {
     return {
-      v: 4, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
+      v: 5, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
       fare: this.fare, weather: this.weather, seed: this.seed, history: this.history, dayOver: this.dayOver,
       stops: Net.stopList().map((s) => ({ id: s.id, x: +s.x.toFixed(2), z: +s.z.toFixed(2), e: s.e.id, s: +s.s.toFixed(2), name: s.name, platform: s.platform })),
       lines: Net.lines.map((l) => ({ id: l.id, name: l.name, color: l.color, mode: l.mode, model: l.model, stops: l.stops, n: l.n, offpeak: l.offpeak,
@@ -676,8 +676,9 @@ const Game = {
         if (!e) { const ne = City.nearestEdge(x, z, 20, (q) => !q.tunnel && q.cls !== 0); if (!ne) return null; e = ne.e; s = ne.s; x = ne.x; z = ne.z; }
         return { via: true, k: Math.min(v.k, line.stops.length - 1), e, s, x, z, name: 'via', only: v.only };
       }).filter((v) => v && v.k > 0);
-      if ((!sameData || (d.v || 1) < 2) && line.stops.length >= 2 && line.mode !== 'bus') {
-        // track and wires this line ran on were paid for: lay them again where the new streets need them
+      if ((!sameData || (d.v || 1) < 2 || (d.v || 1) < 5 && line.mode === 'trolley') && line.stops.length >= 2 && line.mode !== 'bus') {
+        // track and wires this line ran on were paid for: lay them again where the new streets need them, or (before
+        // version 5 they turned round on the spot) where it goes round a block now
         const plan = Net.planLine(line.mode, Net.lineRefs(line), line.model, { layTrack: true });
         if (plan.ok) { for (const e of plan.track || []) Net.track.add(e.id); for (const e of plan.wire || []) Net.wire.add(e.id); Net.changed(); }
       }
@@ -688,7 +689,7 @@ const Game = {
     Net.changed();                   // (the wire's runs worked out before the save was opened are out of date)
     OH.fillMissing();
     // (before version 4 the streets had other heights, widths and corners: supports set for those can fail now)
-    if ((d.v || 1) < 4) OH.repair(Net.wire);
+    if ((d.v || 1) < 5) OH.repair(Net.wire);
     if (lanesLost) lost.push(`${lanesLost} priority lane${lanesLost > 1 ? 's' : ''}`);
     this.lost = lost;
     if (d.dayOver || this.time >= DAY_END) { this.time = DAY_END; this.nextDay(); }
