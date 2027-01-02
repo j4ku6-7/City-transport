@@ -346,7 +346,7 @@ const Net = {
     for (const sp of spans) {
       const end = sp.fwd ? sp.e.b : sp.e.a, c = Signals.byNode.get(end), key = sp.e.id * 2 + (sp.fwd ? 1 : 0);
       if (!c || Math.abs(sp.u1 - (sp.fwd ? sp.e.len : 0)) > 0.5 || !c.ph.has(key)) continue;
-      const at = sp.s1 - end.stopBack;
+      const at = sp.s1 - Signals.line(end, key);
       if (at > 2 && at < poly.len - 5) signals.push({ s: at, c, ph: c.ph.get(key), key, e: sp.e });
     }
     const dir = { poly, center, spans, stops: stops.map((st, i) => ({ ref: st, s: Math.min(map(stopS[i]), poly.len) })), signals, len: poly.len };
@@ -580,6 +580,8 @@ const Line = {
         v.red = at < 60;
       }
     }
+    // giving way at a junction
+    if (typeof Traffic !== 'undefined' && Traffic.holds(v, dt)) lim = Math.min(lim, Math.max(0, v.note.d));
     vt = Math.min(vt, Math.sqrt(2 * brake * Math.max(0, lim)) + (lim < gap ? 0.2 : 0.4));
     v.v = vt > v.v ? Math.min(vt, v.v + T.acc * dt) : vt;
     const ds = Math.min(lim, v.v * dt);

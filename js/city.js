@@ -140,21 +140,27 @@ const City = {
     for (const n of this.nodes) n.signal = Signals.wants(n);
     Signals.setup();
   },
-  // how traffic is ruled, from OpenStreetMap: e.ring (part of a roundabout), n.lit (a junction with lights). The data
-  // has a light where its stop line is, on the way into the junction: it belongs to the junction ahead
+  // how traffic is ruled, from OpenStreetMap: e.ring (part of a roundabout), n.lit (a junction with lights), signs (the
+  // ways into junctions, as street * 2 + (1 along it), with a sign to give way or stop). The data has a light or a sign
+  // where its stop line is, on the way into the junction: it belongs to the junction ahead
   loadTraffic() {
     const T = this.map.traffic;
+    this.signs = new Set();
     if (!T) return;
     for (const id of T.ring) if (this.edges[id]) this.edges[id].ring = true;
     const junction = (n) => n.adj.filter((j) => j.e.cls !== PED && !j.e.tunnel).length >= 3;
-    for (let i = 0; i < T.signals.length; i += 2) {
-      const x = T.signals[i] / 10, z = T.signals[i + 1] / 10, ne = this.nearestEdge(x, z, 4, (e) => e.cls !== PED && e.cls !== TRAMWAY);
-      if (!ne) continue;
-      const { e, s } = ne, to = [[e.b, e.len - s], [e.a, s]].filter(([n, d]) => d < 35 && junction(n));
-      if (!to.length) continue;
-      if (!e.oneway) to.sort((a, b) => a[1] - b[1]);
-      to[0][0].lit = true;
-    }
+    const ahead = (L, f) => {
+      for (let i = 0; i < L.length; i += 2) {
+        const ne = this.nearestEdge(L[i] / 10, L[i + 1] / 10, 4, (e) => e.cls !== PED && e.cls !== TRAMWAY);
+        if (!ne) continue;
+        const { e, s } = ne, to = [[e.b, e.len - s, 1], [e.a, s, 0]].filter(([n, d]) => d < 35 && junction(n));
+        if (!to.length) continue;
+        if (!e.oneway) to.sort((a, b) => a[1] - b[1]);
+        f(to[0][0], e.id * 2 + to[0][2]);
+      }
+    };
+    ahead(T.signals, (n) => { n.lit = true; });
+    ahead([...T.yield, ...T.stop], (n, k) => this.signs.add(k));
   },
   // Tram-only track was joined, when the city was baked, to the nearest street junction up to 40 m off. Where a
   // track only passes near a street (across a roundabout) it was cut there and both pieces went out to that

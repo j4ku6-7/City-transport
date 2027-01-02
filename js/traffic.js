@@ -4,6 +4,60 @@
 // follow the car ahead (the "intelligent driver" model), stop at red lights and queue there, wait behind buses, and
 // pick a street at each junction, mostly the bigger one and mostly straight on. Buses queue behind the cars waiting
 // at a red light. The lights stand at every way into a junction (see Signals), showing what they really show.
+// At a junction they give way (see GiveWay), and so do buses and trams.
+
+// Who goes first at a junction. Everyone coming up to one, or still in it, is noted there each step: { k: the way in
+// (street * 2 + (1 along it)), to: the street out, d: metres to the stop line, v, in: past it }. Two whose ways
+// through cross (or join) don't both go: those in a roundabout before those coming in; where there are signs, those
+// without one first; else the bigger street; else the one from the right; and a left turn after those coming towards
+// it, with green lights too. Nobody waits longer than PATIENCE, so that nothing locks up.
+const GiveWay = {
+  PATIENCE: 9, at: new Map(),
+  // the way through: [where in, where out] on the circle round the junction, and the turn (-1 left .. 1 right)
+  path(n, a) {
+    const W = Signals.ways(n), i = W.get(a.k), o = W.get(a.to);
+    if (!i || !o) return null;
+    return { i, o, p: i.ang - 0.1, q: o.ang + 0.1, side: i.w[1] * o.w[0] - i.w[0] * o.w[1] };
+  },
+  cross(n, a, b) {
+    if (a.k === b.k) return false;
+    if (a.to === b.to) return true;
+    const A = a.path || (a.path = this.path(n, a)), B = b.path || (b.path = this.path(n, b));
+    if (!A || !B) return false;
+    const T = 2 * Math.PI, turn = (x) => (((x - A.p) % T) + T) % T, q = turn(A.q);
+    return (turn(B.p) < q) !== (turn(B.q) < q);
+  },
+  // does a let b go first?
+  yields(a, b, lit) {
+    const A = a.path, B = b.path;
+    if (!A || !B) return false;
+    const left = (P) => P.side < -0.4, facing = A.i.w[0] * B.i.w[0] + A.i.w[1] * B.i.w[1] < -0.7;
+    if (facing && left(A) !== left(B) && (lit || A.i.rank === B.i.rank)) return left(A);
+    if (lit) return false;
+    if (A.i.rank !== B.i.rank) return A.i.rank > B.i.rank;
+    // (right of a's way in: it drives along -w)
+    return -(A.i.w[0] * B.i.w[1] - A.i.w[1] * B.i.w[0]) > 0.35;
+  },
+  note(n, a) {
+    if (!Signals.ways(n)) return;
+    let l = this.at.get(n); if (!l) this.at.set(n, l = []);
+    l.push(a);
+  },
+  // may a (noted at n) not go yet? held: how long it has stood there
+  wait(n, a, held) {
+    const l = this.at.get(n);
+    if (!l || l.length < 2 || held > this.PATIENCE * 2) return false;
+    const lit = Signals.byNode.has(n);
+    for (const b of l) {
+      if (b === a || b.red || !this.cross(n, a, b)) continue;
+      if (b.in) return true;
+      if (held > this.PATIENCE || b.d > 45 || b.d / Math.max(b.v, 2.5) > 3.5) continue;
+      if (this.yields(a, b, lit)) return true;
+    }
+    a.in = true;                     // (and the next to ask sees it on its way)
+    return false;
+  },
+};
 
 const Traffic = {
   MAX: 900,
@@ -220,18 +274,48 @@ const Traffic = {
   sortOut() {
     const B = this.buckets = new Map();
     const put = (k, a) => { let b = B.get(k); if (!b) B.set(k, b = []); b.push(a); };
-    for (const c of this.cars) put(this.key(c.e, c.fwd, c.lane), c);
+    for (const c of this.cars) { c.note = null; put(this.key(c.e, c.fwd, c.lane), c); }
+    GiveWay.at.clear();
     for (const l of Net.lines) {
-      if (l.mode === 'tram' || !l.dirs) continue;
+      if (!l.dirs) continue;
       for (const v of l.vehicles) {
+        v.note = null;
         if (v.state === 'parked') continue;
-        const d = l.dirs[v.dir], sp = d.spans[v.span || 0];
-        if (!sp || Net.lane.has(sp.e.id)) continue;
-        const u = clamp(sp.u0 + (sp.fwd ? 1 : -1) * (v.s - sp.s0), 0, sp.e.len);
-        put(this.key(sp.e, sp.fwd, 0), { p: sp.fwd ? u : sp.e.len - u, v: v.v, len: VEHICLES[l.model].len, bus: true });
+        const S = l.dirs[v.dir].spans, i = v.span || 0, sp = S[i], len = VEHICLES[l.model].len;
+        if (!sp) continue;
+        const u = clamp(sp.u0 + (sp.fwd ? 1 : -1) * (v.s - sp.s0), 0, sp.e.len), p = sp.fwd ? u : sp.e.len - u;
+        if (v.state === 'run' || v.state === 'dwell') v.note = this.noteAt(sp.e, sp.fwd, p, v.v, len, S[i + 1], i && S[i - 1]);
+        if (l.mode === 'tram' || Net.lane.has(sp.e.id)) continue;
+        put(this.key(sp.e, sp.fwd, 0), { p, v: v.v, len, bus: true });
       }
     }
-    for (const b of B.values()) b.sort((x, y) => x.p - y.p);
+    for (const b of B.values()) {
+      b.sort((x, y) => x.p - y.p);
+      b.forEach((c, i) => { if (!c.bus) c.note = this.noteAt(c.e, c.fwd, c.p, c.v, c.len, i === b.length - 1 ? c.nx : null, c.was); });
+    }
+  },
+  // noted at the junction ahead (the first in its lane only: next, the street it goes on to), and at the one behind
+  // until its back is out of it. Returns the note ahead
+  noteAt(e, fwd, p, v, len, next, was) {
+    const back = fwd ? e.a : e.b, n = fwd ? e.b : e.a, k = e.id * 2 + (fwd ? 1 : 0);
+    if (was && Signals.ways(back) && p - len < back.clear * 0.6) GiveWay.note(back, { k: was.e.id * 2 + (was.fwd ? 1 : 0), to: e.id * 2 + (fwd ? 0 : 1), d: 0, v, in: true });
+    if (!next || !Signals.ways(n)) return null;
+    const d = e.len - Signals.line(n, k) - p;
+    if (d > 60) return null;
+    const c = Signals.byNode.get(n), ph = c && c.ph.get(k), st = ph === undefined ? null : Signals.state(c, ph);
+    const a = { k, to: next.e.id * 2 + (next.fwd ? 0 : 1), d, v, in: d < -0.5, red: !!st && d >= -0.5 && st.c !== 'g' && st.c !== 'f' };
+    GiveWay.note(n, a);
+    return a;
+  },
+  // may this bus or tram not go into the junction ahead yet? (only where cars are shown, and not when time runs so fast
+  // that a step is longer than a car takes to cross)
+  holds(v, dt) {
+    const a = v.note;
+    if (!a || a.in || a.red || dt > 2 || !this.show || !this.cars.length) { v.held = 0; return false; }
+    const n = City.edges[a.k >> 1][a.k & 1 ? 'b' : 'a'];
+    if (a.d > 25 || !GiveWay.wait(n, a, v.held || 0)) { v.held = 0; return false; }
+    if (v.v < 0.5) v.held = (v.held || 0) + dt;
+    return true;
   },
 
   step(h) {
@@ -250,16 +334,36 @@ const Traffic = {
           const nb = this.buckets.get(this.key(c.nx.e, c.nx.fwd, this.laneFor(c.nx.e, c.lane)));
           if (nb && nb.length) { gap = e.len - c.p + nb[0].p - nb[0].len; dv = c.v - nb[0].v; }
         }
+        // two lanes that go on as one: after whoever is ahead in the other
+        if (!lead && c.nx && e.len - c.p < 45 && this.lanes(e) > this.lanes(c.nx.e)) {
+          const L = this.laneFor(c.nx.e, c.lane);
+          for (let m = 0; m < this.lanes(e); m++) {
+            if (m === c.lane || this.laneFor(c.nx.e, m) !== L) continue;
+            const o = this.buckets.get(this.key(e, c.fwd, m)), f = o && o[o.length - 1];
+            if (f && f.nx && f.nx.e === c.nx.e && (f.p > c.p || f.p === c.p && f.id > c.id)) { const g = Math.max(0.1, f.p - f.len - c.p); if (g < gap) { gap = g; dv = c.v - f.v; } }
+          }
+        }
         // a red light at the end of the street
         const end = c.fwd ? e.b : e.a, sc = Signals.byNode.get(end);
         if (sc) {
           const ph = sc.ph.get(k >> 2);
           if (ph !== undefined) {
-            const stopP = e.len - end.stopBack, to = stopP - c.p;
+            const to = e.len - Signals.line(end, k >> 2) - c.p;
             if (to > -0.5) {
               const st = Signals.state(sc, ph, now);
               const go = st.c === 'g' || st.c === 'f' || st.c === 'a' && to < c.v * c.v / 5 + 1;
               if (!go && to < gap) { gap = Math.max(0.1, to); dv = c.v; }
+            }
+          }
+        }
+        // others to let go first at the junction ahead, or no room beyond it
+        if (c.note && !c.note.in && !c.note.red) {
+          const to = c.note.d;
+          if (to < c.v * c.v / 4 + 8) {
+            const nb = this.buckets.get(this.key(c.nx.e, c.nx.fwd, this.laneFor(c.nx.e, c.lane))), full = nb && nb[0].v < 2 && nb[0].p - nb[0].len < end.clear * 0.6 + c.len;
+            if (c.held < 20 && full || GiveWay.wait(end, c.note, c.held || 0)) {
+              if (to < gap) { gap = Math.max(0.1, to); dv = c.v; }
+              if (c.v < 0.5) c.held = (c.held || 0) + h;
             }
           }
         }
@@ -274,6 +378,7 @@ const Traffic = {
         while (c.p >= c.e.len) {
           if (!c.nx) { gone.add(c); break; }
           c.p -= c.e.len;
+          c.was = { e: c.e, fwd: c.fwd }; c.held = 0;
           c.e = c.nx.e; c.fwd = c.nx.fwd; c.lane = this.laneFor(c.e, c.lane);
           c.nx = this.chooseNext(c.e, c.fwd);
         }
@@ -287,7 +392,7 @@ const Traffic = {
   queue(key) {
     const list = this.buckets && this.buckets.get(key * 4);
     if (!list || !list.length) return 0;
-    const e = City.edges[key >> 1], fwd = !!(key & 1), end = fwd ? e.b : e.a, stopP = e.len - end.stopBack;
+    const e = City.edges[key >> 1], fwd = !!(key & 1), end = fwd ? e.b : e.a, stopP = e.len - Signals.line(end, key);
     let front = stopP;
     for (let i = list.length - 1; i >= 0; i--) {
       const a = list[i];
@@ -327,7 +432,7 @@ const Lights = {
     this.items = [];
     const tiles = new Map();
     for (const c of Signals.ctls) for (const a of c.appr) {
-      const e = a.e, n = a.node, u = clamp(a.inFwd ? e.len - n.stopBack : n.stopBack, 0, e.len), q = e.poly.at(u);
+      const e = a.e, n = a.node, back = Signals.line(n, a.key), u = clamp(a.inFwd ? e.len - back : back, 0, e.len), q = e.poly.at(u);
       const dx = a.inFwd ? q.dx : -q.dx, dz = a.inFwd ? q.dz : -q.dz, o = e.width / 2 + 0.8;
       const it = { c, ph: a.phase, x: q.x - dz * o, y: q.y, z: q.z + dx * o, dx, dz, i: 0 };
       const k = Lod.tileOf(it.x, it.z);

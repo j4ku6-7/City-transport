@@ -19,6 +19,32 @@ const Signals = {
     return a.length >= 3 && a.some((j) => j.e.cls <= 3);
   },
 
+  // a junction's ways in and out: for each, round it, where one comes in and goes out (keeping right)
+  ways(n) {
+    if (n.ways !== undefined) return n.ways;
+    const A = n.adj.filter((j) => j.e.cls !== PED && !j.e.tunnel);
+    if (A.length < 3) return (n.ways = null);
+    const W = n.ways = new Map(), signed = A.some((j) => City.signs.has(j.e.id * 2 + (j.fwd ? 0 : 1))), ring = A.some((j) => j.e.ring);
+    for (const j of A) {
+      const w = City.leaveDir(j.e, j.fwd), k = j.e.id * 2 + (j.fwd ? 0 : 1);        // (k: driving into n along it)
+      W.set(k, { w, ang: Math.atan2(w[1], w[0]), rank: ring ? (j.e.ring ? 0 : 1) : signed ? (City.signs.has(k) ? 1 : 0) : City.IMPORTANCE[j.e.cls] });
+    }
+    n.clear = Math.max(4, ...A.map((j) => j.e.width / 2 + 1.5));
+    // (the stop line of each: further back where another street leaves beside it, to where the two are apart)
+    for (const j of A) {
+      const a = W.get(j.e.id * 2 + (j.fwd ? 0 : 1));
+      a.clear = n.clear;
+      for (const h of A) {
+        const b = W.get(h.e.id * 2 + (h.fwd ? 0 : 1)), co = a.w[0] * b.w[0] + a.w[1] * b.w[1];
+        if (b !== a && co > 0.3) a.clear = Math.max(a.clear, Math.min(32, (j.e.width + h.e.width) / 2 / Math.sqrt(Math.max(1e-4, 1 - co * co))));
+      }
+      a.clear = Math.min(a.clear, Math.max(n.clear, j.e.len * 0.7));
+    }
+    return W;
+  },
+  // how far back from junction n the stop line is on the way in k
+  line(n, k) { const W = this.ways(n), a = W && W.get(k); return a ? a.clear : n.stopBack || 4; },
+
   setup() {
     this.ctls = []; this.byNode = new Map();
     const sig = City.nodes.filter((n) => n.signal);
