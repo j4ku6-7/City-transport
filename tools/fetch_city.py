@@ -656,6 +656,122 @@ def refresh_bridges(key):
     print(f"  {key}: {len(bridges)} bridges, by kind {dict(known)}, {sum(1 for b in bridges if b[4])} viaducts or covered", flush=True)
 
 
+def refresh_traffic(key):
+    """how traffic is ruled, for a city already baked (its streets stay as they are, found again by their points):
+    traffic: {signals, yield, stop, cross: [x, z, ...], ring: [edge ...] (in a roundabout),
+              turns: [[from edge, node, to edge, 1 the only way allowed or 0 not allowed, 1 buses may]],
+              lanes: [[edge, arrows its way, arrows the other way]], cover: [edge ...] (under a building or a roof),
+              roofs: [[x, z, ...] ...] (roofs on posts)}"""
+    C = CITIES[key]
+    P = Proj(C["bbox"])
+    path = os.path.join(ROOT, "data", key + ".js")
+    with open(path) as f:
+        head, body = f.read().split("] = ", 1)
+    out = json.loads(body.rstrip().rstrip(";"))
+    s, w, n, e = C["bbox"]
+    q = (f'[out:json][timeout:180][bbox:{s},{w},{n},{e}];'
+         '(node[highway~"^(traffic_signals|give_way|stop|crossing|mini_roundabout)$"];way[highway][junction~"^(roundabout|circular)$"];'
+         'way[highway]["turn:lanes"];way[highway]["turn:lanes:forward"];way[highway]["turn:lanes:backward"];'
+         'way[highway][tunnel=building_passage];way[highway][covered][covered!=no];way[building=roof];relation[type=restriction];);out geom;')
+    cache = os.path.join(OSM_CACHE, key + "-traffic-" + hashlib.sha1(q.encode()).hexdigest()[:10] + ".json")
+    os.makedirs(OSM_CACHE, exist_ok=True)
+    if os.path.exists(cache):
+        j = json.load(open(cache))
+    else:
+        data = urllib.parse.urlencode({"data": q}).encode()
+        servers = ([OVERPASS_CH] if C.get("lidar") == "ch" else []) + OVERPASS
+        for attempt in range(6):
+            url = servers[attempt % len(servers)]
+            try:
+                print(f"  overpass ({url.split('/')[2]})…", flush=True)
+                with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=UA), timeout=200) as r:
+                    raw = r.read()
+                j = json.loads(raw)
+                if not j["elements"]:
+                    raise ValueError("nothing in the answer")
+                open(cache, "wb").write(raw)
+                break
+            except Exception as ex:
+                print("   failed:", ex, flush=True)
+                time.sleep(10 + 10 * attempt)
+        else:
+            raise SystemExit("Overpass failed")
+    N, E = out["nodes"], out["edges"]
+    at = lambda p: (dm(P.xy(p["lat"], p["lon"])[0]), dm(P.xy(p["lat"], p["lon"])[1]))
+    pts = []                                 # each street's points, its ends first and last
+    ends = collections.defaultdict(list)
+    for i, d in enumerate(E):
+        a, b, inner = d[0], d[1], d[6]
+        pts.append([(N[2 * a], N[2 * a + 1]), *zip(inner[::2], inner[1::2]), (N[2 * b], N[2 * b + 1])])
+        ends[pts[i][0]].append(i)
+        ends[pts[i][-1]].append(i)
+    def streets(geom):
+        """the streets that lie on a way: [edge, whether it runs the way's direction]"""
+        order, res = {}, []
+        for k, p in enumerate(geom or []):
+            if p:
+                order.setdefault(at(p), []).append(k)
+        for p in order:
+            for i in ends.get(p, ()):
+                if pts[i][0] == p and all(x in order for x in pts[i]) and not E[i][3] & 32:
+                    ks = [order[x][0] for x in pts[i]]
+                    res.append((i, ks[-1] > ks[0]))
+        return res
+    T = {"signals": [], "yield": [], "stop": [], "cross": [], "ring": [], "turns": [], "lanes": [], "cover": [], "roofs": []}
+    kinds = {"traffic_signals": "signals", "give_way": "yield", "stop": "stop", "crossing": "cross"}
+    skipped = 0
+    for el in j["elements"]:
+        t = el.get("tags", {})
+        if el["type"] == "node":
+            x, z = at(el)
+            hw = t.get("highway")
+            if hw == "crossing" and t.get("crossing") in ("unmarked", "no") or t.get("crossing:markings") == "no":
+                continue
+            if hw in kinds:
+                T[kinds[hw]] += [x, z]
+            if hw == "crossing" and t.get("crossing") == "traffic_signals":
+                T["signals"] += [x, z]
+        elif el["type"] == "way" and t.get("building") == "roof":
+            g = [P.xy(p["lat"], p["lon"]) for p in el["geometry"] if p]
+            if len(g) >= 4:
+                T["roofs"].append(flat(g[:-1]))
+        elif el["type"] == "way":
+            own = streets(el.get("geometry"))
+            if t.get("junction") in ("roundabout", "circular"):
+                T["ring"] += [i for i, _ in own]
+            if t.get("tunnel") == "building_passage" or t.get("covered") not in (None, "no"):
+                T["cover"] += [i for i, _ in own]
+            fw, bw = t.get("turn:lanes:forward") or t.get("turn:lanes") or "", t.get("turn:lanes:backward") or ""
+            if t.get("oneway") == "-1":
+                fw, bw = bw, fw
+            if fw or bw:
+                T["lanes"] += [[i, *((fw, bw) if same else (bw, fw))] for i, same in own if not (E[i][3] & 1 and not same)]
+        elif el["type"] == "relation":
+            kind = t.get("restriction") or t.get("restriction:motor_vehicle") or ""
+            m = el.get("members", [])
+            via = [x for x in m if x["role"] == "via"]
+            if not kind.startswith(("no_", "only_")) or len(via) != 1 or via[0]["type"] != "node" or "lat" not in via[0]:
+                skipped += bool(kind)
+                continue
+            v = at(via[0])
+            side = lambda role: [i for x in m if x["role"] == role for i, _ in streets(x.get("geometry")) if v in (pts[i][0], pts[i][-1])]
+            bus = 1 if set((t.get("except") or "").replace(" ", "").split(";")) & {"bus", "psv"} else 0
+            for a in side("from"):
+                for b in side("to"):
+                    nd = E[a][0] if pts[a][0] == v else E[a][1]
+                    T["turns"].append([a, nd, b, 1 if kind.startswith("only_") else 0, bus])
+    for k in ("ring", "cover"):
+        T[k] = sorted(set(T[k]))
+    out["traffic"] = T
+    with open(path, "w") as f:
+        f.write(head + "] = ")
+        json.dump(out, f, separators=(",", ":"), ensure_ascii=False)
+        f.write(";\n")
+    print(f"  {key}: {len(T['signals']) // 2} signals, {len(T['yield']) // 2} give way, {len(T['stop']) // 2} stop, {len(T['cross']) // 2} crossings, "
+          f"{len(T['ring'])} streets in roundabouts, {len(T['turns'])} turn rules ({skipped} over a way, left out), {len(T['lanes'])} with arrows, "
+          f"{len(T['cover'])} covered, {len(T['roofs'])} roofs", flush=True)
+
+
 def catalog_entry(m):
     """What the menu shows about a city, without loading its map."""
     hs = np.frombuffer(base64.b64decode(m["heights"]), dtype="<u2")
@@ -1179,6 +1295,10 @@ if __name__ == "__main__":
     elif args[:1] == ["--bridges"]:      # python3 tools/fetch_city.py --bridges [city ...]: how the bridges are built
         for k in (args[1:] or [c for c in CITIES if os.path.exists(os.path.join(ROOT, "data", c + ".js"))]):
             refresh_bridges(k)
+        write_catalog()
+    elif args[:1] == ["--traffic"]:      # python3 tools/fetch_city.py --traffic [city ...]: lights, signs, turn rules
+        for k in (args[1:] or [c for c in CITIES if os.path.exists(os.path.join(ROOT, "data", c + ".js"))]):
+            refresh_traffic(k)
         write_catalog()
     elif args[:1] == ["--catalog"]:      # only rewrite data/cities.js
         write_catalog()

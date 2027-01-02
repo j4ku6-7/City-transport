@@ -1,5 +1,5 @@
 'use strict';
-// Traffic lights. Where a main road meets other proper streets there's a junction with lights; the nodes of one
+// Traffic lights, at the junctions that have them (see City.loadTraffic); the nodes of one
 // junction (a dual carriageway crossing is several) share one controller. Each controller runs a fixed cycle in two
 // phases: the main road's direction first, then the cross streets, with amber and a moment of all red between.
 // Buses and trams with priority (a priority lane, or their own track) ask for green and get it sooner.
@@ -10,8 +10,11 @@ const Signals = {
   ctls: [],
   byNode: new Map(),          // node → its controller
 
-  // which nodes get lights: a main road (class 1–3) meeting at least two other streets of class 1–5
+  // which nodes get lights: those that have them in the data, never one on a roundabout; in a city without that data, a
+  // main road (class 1–3) meeting at least two other streets of class 1–5
   wants(n) {
+    if (n.adj.some((j) => j.e.ring)) return false;
+    if (City.map.traffic) return !!n.lit;
     const a = n.adj.filter((j) => j.e.cls > 0 && j.e.cls <= 5);
     return a.length >= 3 && a.some((j) => j.e.cls <= 3);
   },

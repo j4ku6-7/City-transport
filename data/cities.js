@@ -15,7 +15,7 @@ window.CITIES = {
   "tracks": 0,
   "wires": 321,
   "stations": 1,
-  "bytes": 1701280
+  "bytes": 1726810
  },
  "kosice": {
   "key": "kosice",
@@ -32,7 +32,7 @@ window.CITIES = {
   "tracks": 445,
   "wires": 390,
   "stations": 8,
-  "bytes": 18033874
+  "bytes": 18178062
  },
  "bern": {
   "key": "bern",
@@ -49,7 +49,7 @@ window.CITIES = {
   "tracks": 473,
   "wires": 353,
   "stations": 10,
-  "bytes": 8146239
+  "bytes": 8261596
  },
  "lausanne": {
   "key": "lausanne",
@@ -66,6 +66,6 @@ window.CITIES = {
   "tracks": 50,
   "wires": 1285,
   "stations": 3,
-  "bytes": 7338701
+  "bytes": 7407354
  }
 };
