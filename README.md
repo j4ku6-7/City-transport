@@ -64,40 +64,40 @@ Real models, as they run in the game's cities: their length, sections, doors and
 
 | Buses | Length | Carries | Price | |
 |---|---|---|---|---|
-| SOR BN 9.5 midibus | 9.5 m | 45 | €35 000 | Quiet routes, narrow streets |
-| Karosa B 732 | 11 m | 95 | €18 000 | The boxy classic; *steps* |
-| SOR NB 12 City | 12 m | 90 | €50 000 | The diesel workhorse |
-| Iveco Urbanway 12M | 12 m | 95 | €56 000 | A little roomier, thriftier, smoother |
+| SOR BN 9.5 midibus | 9.6 m | 74 | €35 000 | Quiet routes, narrow streets |
+| Karosa B 732 | 11.1 m | 94 | €18 000 | The boxy classic; *steps* |
+| SOR NB 12 City | 12.2 m | 116 | €50 000 | The diesel workhorse |
+| Iveco Urbanway 12M | 12 m | 95 | €56 000 | A little thriftier and smoother |
 | Mercedes-Benz Citaro | 12.1 m | 100 | €62 000 | Roomy, smooth and frugal |
-| SOR NS 12 Electric | 12 m | 80 | €90 000 | Battery: cheap to run, no wires |
-| Solaris Urbino 12 electric | 12 m | 85 | €95 000 | Battery, a little roomier |
+| SOR NS 12 Electric | 12 m | 105 | €90 000 | Battery: cheap to run, no wires |
+| Solaris Urbino 12 electric | 12 m | 94 | €95 000 | Battery, a little less room |
 | Ikarus 280 | 16.5 m | 150 | €28 000 | The old "accordion"; *steps* |
-| Karosa B 941 | 17.4 m | 160 | €32 000 | Articulated, cheap and thirsty; *steps* |
-| SOR NB 18 City | 18.75 m | 140 | €75 000 | Same one driver, half again as many people |
-| Mercedes-Benz Citaro G | 18.1 m | 150 | €92 000 | Holds more, rides better |
+| Karosa B 941 | 17.6 m | 160 | €32 000 | Articulated, cheap and thirsty; *steps* |
+| SOR NB 18 City | 18.75 m | 161 | €75 000 | Same one driver, many more people |
+| Mercedes-Benz Citaro G | 18.1 m | 150 | €92 000 | Rides better |
 | Solaris Urbino 18 electric | 18 m | 125 | €140 000 | Articulated battery bus |
 
 | Trolleybuses | Length | Carries | Price | |
 |---|---|---|---|---|
 | Škoda 14Tr | 11.3 m | 95 | €30 000 | Cheap and tough; *steps* |
-| Škoda 30Tr SOR | 12 m | 90 | €80 000 | Quick away from stops and up hills |
+| Škoda 30Tr SOR | 12.2 m | 95 | €80 000 | Quick away from stops and up hills |
 | Škoda 15Tr | 17.4 m | 155 | €42 000 | Cheap and roomy; *steps* |
-| Škoda 31Tr SOR | 18.75 m | 140 | €110 000 | For the busiest wired routes |
-| Hess Swisstrolley | 18.7 m | 150 | €130 000 | Quiet and quick up steep streets |
-| Hess lighTram 25 | 24.7 m | 190 | €170 000 | Double-articulated: a tram's crowd on wires |
+| Škoda 31Tr SOR | 18.75 m | 163 | €110 000 | For the busiest wired routes |
+| Hess Swisstrolley | 18.7 m | 159 | €130 000 | Quiet and quick up steep streets |
+| Hess lighTram 25 | 24.7 m | 213 | €170 000 | Double-articulated: a tram's crowd on wires |
 
 | Trams | Length | Carries | Price | |
 |---|---|---|---|---|
-| Tatra T3 | 15.1 m | 110 | €65 000 | The cheapest way onto the rails; *steps* |
-| Tatra T3 pair | 31 m | 220 | €140 000 | Roomy and rattly; *steps* |
-| Tatra T6A5 pair | 30.3 m | 230 | €175 000 | The last Tatras, thriftier; *steps* |
+| Tatra T3 | 14 m | 110 | €65 000 | The cheapest way onto the rails; *steps* |
+| Tatra T3 pair | 29.2 m | 220 | €140 000 | Roomy and rattly; *steps* |
+| Tatra T6A5 pair | 30.6 m | 230 | €175 000 | The last Tatras, thriftier; *steps* |
 | Tatra KT8D5 | 30.3 m | 230 | €150 000 | Articulated, a cab at each end; *steps* |
-| Low-floor tram 20 m | 20 m | 140 | €200 000 | Step-free and smooth |
-| Bombardier Flexity Outlook | 27.6 m | 180 | €260 000 | Innsbruck's, quick away from stops |
-| Low-floor tram 32 m | 32 m | 230 | €300 000 | For trunk lines |
-| Škoda 14T Elektra | 31.4 m | 240 | €290 000 | Prague's, with the Porsche nose |
-| Škoda 15T ForCity | 31.4 m | 230 | €330 000 | The smoothest ride on rails |
-| Siemens Combino 42 m | 42 m | 275 | €400 000 | Bern's: the most people one driver can take |
+| Vario LF2+ | 22.6 m | 140 | €200 000 | Step-free and smooth |
+| Bombardier Flexity Outlook | 27.6 m | 183 | €260 000 | Innsbruck's, quick away from stops |
+| Škoda 30T ForCity Plus | 32.5 m | 230 | €300 000 | For trunk lines |
+| Škoda 14T Elektra | 30.3 m | 200 | €290 000 | Prague's, with the Porsche nose |
+| Škoda 15T ForCity | 31.4 m | 210 | €330 000 | The smoothest ride on rails |
+| Siemens Combino 42 m | 42 m | 264 | €400 000 | Bern's: the most people one driver can take |
 
 Drivers cost €24 per vehicle-hour; energy is paid per kilometre, and vehicles, stops, track and wires have daily upkeep. Removed vehicles sell back for 60% of their price.
 

@@ -480,7 +480,7 @@ const Render = {
     // (round at the corners by r, the middle standing out by bow)
     const plan = (r, bow) => { const k = 1 - r / (P.W / 2); return [[r + bow, 1], [r * 0.5 + bow, 1 - (1 - k) * 0.13], [r * 0.13 + bow, 1 - (1 - k) * 0.5], [bow * 0.9, k], [bow * 0.4, k * 0.6], [0, 0]]; };
     const FLAT = [[0, 1], [0, 0]], { paint, rest, box, lv, side, sides, lay2, discs } = this.vbody(P, L, front ? plan(...P.nose) : FLAT, rear ? plan(...P.tail) : FLAT, front, false);
-    const hw = P.W / 2, H = P.lv[P.lv.length - 1][0], m = n - 1, doors = own(P.doors[m]), axles = own(P.axles[m]);
+    const hw = P.W / 2, H = P.lv[P.lv.length - 1][0], m = n - 1, doors = own(T.doorsAt || P.doors[m]), axles = own(P.axles[m]);
     sides([[1, doors], [-1, []]], rear ? 0.5 - L / 2 : 0.12 - L / 2, front ? L / 2 - P.nose[0] - 0.25 : L / 2 - 0.12);
     if (front) { lay2(1, P.face); discs(1, P.lamps || []); }
     if (rear) lay2(-1, [...(T.mode === 'trolley' ? P.back.map((q) => (q[4] === 'G' ? q.slice(0, 7) : q)) : P.back), ...(T.mode === 'bus' && !T.electric ? [[-0.85, 0.85, 0.66, 1.2, 'K', 0.012, 0.03]] : [])]);

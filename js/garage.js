@@ -170,7 +170,7 @@ const Garage = {
       const L = T.cars.reduce((a, k) => a + Trains.CARS[k].L, 0) + T.gap * (T.cars.length - 1);
       el.innerHTML = `<h3>${esc(T.name)}</h3>
         <div class="gi-grid"><span>Length</span><b>${Math.round(L)} m, ${T.cars.length} cars</b><span>Carries</span><b>${T.cap} people</b>
-        <span>Top speed</span><b>${Math.round(T.vmax * 3.6)} km/h</b></div>
+        <span>Top speed</span><b>${T.top} km/h</b></div>
         <p>${T.desc} The railway runs it to its own timetable, not you, but people change between it and your lines at the stations.${T.dwell > 60 ? ' It stops only at the main station.' : ''}</p>`;
       return;
     }

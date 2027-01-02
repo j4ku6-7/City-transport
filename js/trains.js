@@ -11,15 +11,16 @@
 const Trains = {
   TURN: 0.5,               // radians: the sharpest bend from one piece of track to the next (a switch, never a reversal)
   STATION_REACH: { major: 160, minor: 70 },       // how far from a station's point its platforms can be
-  // the trains themselves, as each country has them: its regional train and its express
+  // the trains themselves, as each country has them: its regional train and its express (vmax: m/s, how fast
+  // they go in the town; top: km/h, what they are built for)
   TYPES: {
-    panter: { name: 'Škoda Panter (ZSSK 661)', cars: ['panter', 'panterMid', 'panterMid', 'panter'], gap: 0.5, vmax: 25, acc: 0.8, dec: 0.75, dwell: 50, dwellMain: 90, cap: 420,
+    panter: { name: 'Škoda Panter (ZSSK 661)', cars: ['panter', 'panterMid', 'panterMid', 'panter'], gap: 0.5, top: 160, vmax: 25, acc: 0.8, dec: 0.75, dwell: 50, dwellMain: 90, cap: 420,
       desc: 'Slovakia\'s regional electric unit, as it runs through Žilina and Košice.' },
-    r350: { name: 'ZSSK 350 with coaches', cars: ['r350', 'zssk', 'zssk', 'zssk', 'zssk', 'zssk', 'zssk'], gap: 0.7, vmax: 30, acc: 0.45, dec: 0.6, dwell: 120, dwellMain: 150, cap: 600,
+    r350: { name: 'ZSSK 350 with coaches', cars: ['r350', 'zssk', 'zssk', 'zssk', 'zssk', 'zssk', 'zssk'], gap: 0.7, top: 160, vmax: 30, acc: 0.45, dec: 0.6, dwell: 120, dwellMain: 150, cap: 600,
       desc: 'The Slovak express: a class 350 locomotive, the Gorila, and its coaches.' },
-    flirt: { name: 'Stadler FLIRT (SBB RABe 523)', cars: ['flirt', 'flirtMid', 'flirtMid', 'flirt'], gap: 0.3, vmax: 25, acc: 0.8, dec: 0.75, dwell: 50, dwellMain: 90, cap: 420,
+    flirt: { name: 'Stadler FLIRT (SBB RABe 523)', cars: ['flirt', 'flirtMid', 'flirtMid', 'flirt'], gap: 0.3, top: 160, vmax: 25, acc: 0.8, dec: 0.75, dwell: 50, dwellMain: 90, cap: 420,
       desc: 'The Swiss regional unit of the S-Bahn and the RER Vaud, its cars sharing the bogies between them.' },
-    re460: { name: 'SBB Re 460 with coaches', cars: ['re460', 'ew4', 'ew4', 'ew4', 'ew4', 'ew4', 'ew4'], gap: 0.7, vmax: 30, acc: 0.45, dec: 0.6, dwell: 120, dwellMain: 150, cap: 600,
+    re460: { name: 'SBB Re 460 with coaches', cars: ['re460', 'ew4', 'ew4', 'ew4', 'ew4', 'ew4', 'ew4'], gap: 0.7, top: 200, vmax: 30, acc: 0.45, dec: 0.6, dwell: 120, dwellMain: 150, cap: 600,
       desc: 'The Swiss InterCity: a red Re 460 locomotive and Einheitswagen IV coaches.' },
   },
   typeOf(s) { const swiss = ['bern', 'lausanne'].includes(this.map.base || this.map.key); return this.TYPES[s.type === 'express' ? (swiss ? 're460' : 'r350') : swiss ? 'flirt' : 'panter']; },
