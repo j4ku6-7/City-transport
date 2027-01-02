@@ -124,6 +124,7 @@ const City = {
       for (const e of this.edges) this.edgeHeights(e);
     }
     // every street graded smooth, and the ground shaped to it
+    this.planBridges();
     this.grade();
     this.indexEdges();
     this.shapeBridges();
@@ -551,7 +552,8 @@ const City = {
   // heights along a deck: P are its points {x, z} (from one abutment to the other), yA and yB the heights there,
   // g the steepest gradient. Returns { S, Y }: distance and height every ~2 m.
   // (memo: an object kept for the same P, to work out what lies under it only once, while the ground stays as it is)
-  deckProfile(P, yA, yB, g = 0.05, skip = new Set(), memo = null) {
+  // (steep: the steepest it may come down to its ends)
+  deckProfile(P, yA, yB, g = 0.05, skip = new Set(), memo = null, steep = 0.12) {
     let m = memo && memo.S ? memo : null;
     if (!m) {
       const cum = [0];
@@ -586,6 +588,7 @@ const City = {
     let needA = 0, needB = 0;
     for (let j = 0; j < S.length; j++) { needA = Math.max(needA, req[j] - g * S[j] - yA); needB = Math.max(needB, req[j] - g * (L - S[j]) - yB); }
     // the chord with a slight hog, raised to every requirement with ramps at gradient g either side of it
+    const down = Math.max(steep, 1.05 * Math.abs(yB - yA) / L);
     const hog = Terrain.measured ? 0 : Math.min(0.012 * L, 1.5);   // measured: straight between the real ends
     // (the ramps: at each point the highest of every requirement less g per metre away, forwards then back)
     const E = req.slice();
@@ -594,7 +597,7 @@ const City = {
     const Y = S.map((s, k) => {
       const t = s / L, y = Math.max(chord(k) + hog * 4 * t * (1 - t), E[k]);
       // it must still come down to its ends: steeper ramps if it can't clear something at an ordinary gradient
-      return Math.min(y, yA + 0.12 * s, yB + 0.12 * (L - s));
+      return Math.min(y, yA + down * s, yB + down * (L - s));
     });
     // round off the crest and the foot of the ramps (a vertical curve), keeping the ends where they are
     for (let pass = 0; pass < 3; pass++) {
@@ -606,7 +609,7 @@ const City = {
         Y[k] = a / (2 * r + 1);
       }
     }
-    return { S, Y, needA, needB };
+    return { S, Y, needA, needB, req, C };
   },
   // the bridges as chains of bridge edges (joined where a node is bridge on both sides), each with its points from
   // one abutment to the other: { items: [{ e, fwd }], P, A, B, g, skip }
@@ -641,8 +644,73 @@ const City = {
       }
       const first = items[0], last = items[items.length - 1];
       const A = first.fwd ? first.e.a : first.e.b, B = last.fwd ? last.e.b : last.e.a;
-      return { items, P, A, B, ped: items.every((it) => it.e.cls === PED), g: items.every((it) => it.e.cls === PED) ? 0.08 : 0.05, skip: new Set(items.map((it) => it.e.id)) };
+      return { items, P, A, B, ped: items.every((it) => it.e.cls === PED), g: items.every((it) => it.e.cls === PED) ? 0.08 : 0.05, steep: Math.min(...items.map((it) => this.STEEP[it.e.cls])), skip: new Set(items.map((it) => it.e.id)) };
     });
+  },
+  // the steepest a bridge of each class of street may be
+  STEEP: [0.05, 0.06, 0.08, 0.08, 0.1, 0.12, 0.12, 0.12, 0.12, 0.08, 0.12, 0.08],
+  // Before the streets are graded: where a bridge couldn't clear the road under it without being steeper than that, the
+  // road up to it climbs earlier, on a bank (lift: how high the bridge's end is to be; the laser's ground often lacks a
+  // newer road's bank), and what is still missing the road below goes down (sink: for a street, [s, half the length,
+  // height] of each dip)
+  planBridges() {
+    const lift = this.lift = new Map(), sink = this.sink = new Map(), ROOM = 5.6;
+    if (!Terrain.measured) return;
+    // how far a street goes on from node n, come to along e, before it meets another or a bridge
+    const alone = (n, e) => {
+      let room = 0;
+      for (let guard = 0; guard < 20 && room < 250 && n.adj.length === 2; guard++) {
+        const j = n.adj.find((q) => q.e !== e);
+        if (!j || j.e.bridge || j.e.tunnel) break;
+        room += j.e.len; e = j.e; n = j.to;
+      }
+      return room;
+    };
+    // how high the road is at a bridge's end: the ground just there often drops away already, so a few metres back
+    const bank = (N) => {
+      let y = N.y;
+      for (const j of N.adj) if (!j.e.bridge && !j.e.tunnel) for (const d of [3, 6, 10, 15]) { const q = j.e.poly.at(j.fwd ? Math.min(d, j.e.len) : Math.max(0, j.e.len - d)); y = Math.max(y, Terrain.height(q.x, q.z)); }
+      return Math.min(y, N.y + 4);
+    };
+    for (const ch of this.bridgeChains()) {
+      if (ch.ped) continue;
+      const { P, A, B, skip, steep } = ch, ya = bank(A), yb = bank(B), r = this.deckProfile(P, ya, yb, steep, skip, null, steep);
+      if (!r.req) continue;
+      const L = r.S[r.S.length - 1], end = [A, B].map((N, k) => {
+        const y = k ? yb : ya;
+        let need = 0;
+        r.S.forEach((s, j) => { const d = k ? L - s : s; if (r.C[j] && d <= L / 2) need = Math.max(need, r.req[j] - steep * d - y); });
+        // (as far as the road up to it goes without meeting another)
+        const h = Math.min(need, 7, alone(N, ch.items[k ? ch.items.length - 1 : 0].e) * this.GRADE[ch.items[0].e.cls] * 0.7);
+        return [N, Math.max(y + h, lift.get(N.id) ?? -Infinity)];
+      });
+      // (not one end so much that the bridge itself gets too steep)
+      const most = Math.max(Math.abs(ya - yb), steep * 0.8 * L);
+      if (ya - yb > steep * L) end[0][1] = A.y; else if (yb - ya > steep * L) end[1][1] = B.y;      // (nor the higher one where it falls that much already)
+      end[0][1] = Math.max(Math.min(ya, end[0][1]), Math.min(end[0][1], end[1][1] + most)); end[1][1] = Math.max(Math.min(yb, end[1][1]), Math.min(end[1][1], end[0][1] + most));
+      // (only where it would be too low as the ground is)
+      const plain = this.deckProfile(P, A.y, B.y, Math.min(ch.g, steep), skip, null, steep);
+      if (plain.Y.some((y, k) => plain.C[k] && y < plain.req[k] - 0.5)) for (const [N, y] of end) if (y > N.y + 0.3) lift.set(N.id, y);
+      const { S, Y } = this.deckProfile(P, end[0][1], end[1][1], Math.min(ch.g, steep), skip, null, steep), deck = new Polyline(P), half = Math.max(...ch.items.map((it) => it.e.width)) / 2 + 2.5;
+      const low = new Map();
+      S.forEach((s, k) => {
+        const q = deck.at(s), ne = this.nearestEdge(q.x, q.z, 2.5, (e) => !e.bridge && !e.tunnel && !skip.has(e.id) && e.cls !== PED && ![e.a, e.b].some((n) => n === A || n === B));
+        if (!ne) return;
+        const c = ne.e.poly.at(ne.s);
+        if (Math.abs(c.dx * q.dx + c.dz * q.dz) > 0.92) return;              // (beside it, joining it)
+        const y = Y[k] - ROOM, now = lerp(ne.e.a.y, ne.e.b.y, ne.s / (ne.e.len || 1)), was = low.get(ne.e);
+        if (y >= now - 0.2 || (was && y >= was[2])) return;
+        // (no deeper than it can climb out of again on either side)
+        const e = ne.e, h = half / Math.max(0.4, Math.abs(c.dx * q.dz - c.dz * q.dx)), room = Math.min(ne.s + alone(e.a, e), e.len - ne.s + alone(e.b, e)) - h;
+        low.set(e, [ne.s, h, Math.max(y, now - Math.min(5, Math.max(0, room) * this.GRADE[e.cls] * 0.75))]);
+      });
+      for (const [e, d] of low) { if (!sink.has(e.id)) sink.set(e.id, []); sink.get(e.id).push(d); }
+    }
+    // (several dips in one street, under bridges side by side: one even slope through them, not a row of waves)
+    for (const [id, D] of sink) {
+      const g = this.GRADE[this.edges[id].cls] * 0.5, Y = D.map(([s, h]) => Math.min(...D.map(([t, k, y]) => y + g * Math.max(0, Math.abs(s - t) - h - k))));
+      D.forEach((d, i) => { d[2] = Y[i]; });
+    }
   },
   // ---------- grading: smooth streets, cut into the ground ----------
   // The ground model is lumpy (laser points, or a 10 m grid), and a street laid on it rises and falls with every
@@ -761,6 +829,13 @@ const City = {
         const [it, k, m] = at[i];
         return k === 0 ? (it.fwd ? it.e.a : it.e.b) : k === m ? (it.fwd ? it.e.b : it.e.a) : null;
       };
+      // (on the way up to a bridge, and down under one: see planBridges)
+      at.forEach(([it, k, m], i) => {
+        const n = nodeAt(i), e = it.e;
+        if (n && this.lift.has(n.id)) { w[i] = 1e6; g[i] = Math.max(g[i], this.lift.get(n.id)); }
+        const s = (it.fwd ? k : m - k) * e.len / m;
+        for (const [c, half, y] of this.sink.get(e.id) || []) if (Math.abs(s - c) < half && !(n && fixedY.has(n.id))) { w[i] = 1e6; g[i] = Math.min(g[i], y); }
+      });
       for (let i = 0; i < w.length; i++) { const n = nodeAt(i); if (n && fixedY.has(n.id)) { w[i] = 1e6; g[i] = fixedY.get(n.id); } }
       // ... and so does the stretch of the road that lies on the strip of a street settled there: a side street runs
       // onto the main road level with its surface (which is level across), and starts its own climb at the main
@@ -1563,7 +1638,7 @@ const City = {
       const up = new Map();
       for (const ch of chains) {
         if (!free(ch.A) && !free(ch.B)) continue;
-        const r = this.deckProfile(ch.P, ch.A.y, ch.B.y, ch.g, ch.skip);
+        const r = this.deckProfile(ch.P, ch.A.y, ch.B.y, Math.min(ch.g, ch.steep), ch.skip, null, ch.steep);
         if (free(ch.A)) up.set(ch.A, Math.max(up.get(ch.A) || 0, r.needA));
         if (free(ch.B)) up.set(ch.B, Math.max(up.get(ch.B) || 0, r.needB));
       }
@@ -1578,8 +1653,8 @@ const City = {
         n.y += clamp(h, 0, Math.max(0, cap));
       }
     }
-    for (const { items, P, A, B, g, skip } of chains) {
-      const { S, Y } = this.deckProfile(P, A.y, B.y, g, skip);
+    for (const { items, P, A, B, g, skip, steep } of chains) {
+      const { S, Y } = this.deckProfile(P, A.y, B.y, Math.min(g, steep), skip, null, steep);
       const yAt = (s) => { let k = 0; while (k < S.length - 2 && S[k + 1] < s) k++; return lerp(Y[k], Y[k + 1], clamp((s - S[k]) / ((S[k + 1] - S[k]) || 1), 0, 1)); };
       // give each edge a point every ~4 m with its height on the profile
       let s0 = 0;
