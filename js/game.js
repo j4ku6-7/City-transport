@@ -611,15 +611,15 @@ const Game = {
   // ---------- save ----------
   serialize() {
     return {
-      v: 5, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
+      v: 6, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
       fare: this.fare, weather: this.weather, seed: this.seed, history: this.history, dayOver: this.dayOver,
       stops: Net.stopList().map((s) => ({ id: s.id, x: +s.x.toFixed(2), z: +s.z.toFixed(2), e: s.e.id, s: +s.s.toFixed(2), name: s.name, platform: s.platform })),
-      lines: Net.lines.map((l) => ({ id: l.id, name: l.name, color: l.color, mode: l.mode, model: l.model, stops: l.stops, n: l.n, offpeak: l.offpeak,
+      lines: Net.lines.map((l) => ({ id: l.id, name: l.name, color: l.color, mode: l.mode, model: l.model, stops: l.stops, n: l.n, offpeak: l.offpeak, gauge: l.gauge,
         via: (l.via || []).map((v) => ({ k: v.k, e: v.e.id, s: +v.s.toFixed(2), x: +v.x.toFixed(2), z: +v.z.toFixed(2), only: v.only })) })),
-      track: [...Net.track], turns: [...Net.turns], wire: [...Net.wire], lane: [...Net.lane], nextStop: Net.nextStop, nextLine: Net.nextLine,
+      track: [...Net.track.keys()], gauges: [...Net.track.values()], turns: [...Net.turns], wire: [...Net.wire], lane: [...Net.lane], nextStop: Net.nextStop, nextLine: Net.nextLine,
       // where the map was and which street data it used, so a save survives the map being enlarged or re-downloaded
       bbox: this.map.bbox, data: this.dataStamp(), poles: OH.serialize(), plans: typeof Plans !== 'undefined' ? Plans.serialize() : [], nextPlan: typeof Plans !== 'undefined' ? Plans.next : 1,
-      at: { track: this.edgeSpots(Net.track), wire: this.edgeSpots(Net.wire), lane: this.edgeSpots(Net.lane) },
+      at: { track: this.edgeSpots(Net.track.keys()), wire: this.edgeSpots(Net.wire), lane: this.edgeSpots(Net.lane) },
     };
   },
   dataStamp() { return `${City.baseEdges ?? City.edges.length}/${City.baseNodes}/${this.map.bbox.join(',')}`; },
@@ -650,15 +650,31 @@ const Game = {
       for (const e of steep) e.laid = true;
       if (steep.length) City.markMain();
     }
+    // before version 6 track had no gauge, and any tram ran on it: it gets the city's own (in a city without one, the
+    // one most of its trams need), and trams that can't run on that are swapped for the most similar ones that can
+    const swapped = [], noGauge = (d.v || 1) < 6, trams = d.lines.filter((l) => l.mode === 'tram');
+    const need = (g) => trams.reduce((n, l) => n + (VEHICLES[l.model].gauge.includes(g) ? l.n : 0), 0);
+    const g0 = Net.home() || (need(1000) > need(1435) ? 1000 : 1435);
+    if (noGauge) {
+      for (const l of [...trams, ...(d.plans || []).filter((p) => p.kind === 'line' && p.mode === 'tram')]) {
+        if (VEHICLES[l.model].gauge.includes(g0)) continue;
+        const k = Net.likeTram(l.model, g0);
+        if (l.name) swapped.push(`line ${l.name}: ${VEHICLES[l.model].name} → ${VEHICLES[k].name}`);
+        l.model = k;
+      }
+      for (const p of d.plans || []) if (p.kind === 'track') p.gauge = g0;
+    }
+    this.swapped = swapped;
+    const put = (kind, e, i) => { if (kind === 'track') Net.track.set(e.id, (Net.track.get(e.id) || 0) | (noGauge ? gaugeBit(g0) : (d.gauges || [])[i] || gaugeBit(g0))); else Net[kind].add(e.id); };
     let lanesLost = 0;
     for (const kind of ['track', 'wire', 'lane']) {
-      if (sameData) { for (const id of d[kind] || []) if (City.edges[id]) Net[kind].add(id); continue; }
+      if (sameData) { (d[kind] || []).forEach((id, i) => { if (City.edges[id]) put(kind, City.edges[id], i); }); continue; }
       // new street data: find each built street again by where its middle was
       const spots = (d.at && d.at[kind]) || [];
-      for (let [x, z] of spots) {
+      for (let [i, [x, z]] of spots.entries()) {
         if (move) [x, z] = move(x, z);
         const ne = City.nearestEdge(x, z, 12);
-        if (ne) Net[kind].add(ne.e.id); else if (kind === 'lane') lanesLost++;
+        if (ne) put(kind, ne.e, i); else if (kind === 'lane') lanesLost++;
       }
       if (kind === 'lane' && !spots.length) lanesLost += (d.lane || []).length;
     }
@@ -679,8 +695,8 @@ const Game = {
       if ((!sameData || (d.v || 1) < 2 || (d.v || 1) < 5 && line.mode === 'trolley') && line.stops.length >= 2 && line.mode !== 'bus') {
         // track and wires this line ran on were paid for: lay them again where the new streets need them, or (before
         // version 5 they turned round on the spot) where it goes round a block now
-        const plan = Net.planLine(line.mode, Net.lineRefs(line), line.model, { layTrack: true });
-        if (plan.ok) { for (const e of plan.track || []) Net.track.add(e.id); for (const e of plan.wire || []) Net.wire.add(e.id); Net.changed(); }
+        const plan = Net.planLine(line.mode, Net.lineRefs(line), line.model, { layTrack: true, prefer: line.gauge || g0 });
+        if (plan.ok) { Net.addTrack(plan.track, plan.gauge); for (const e of plan.wire || []) Net.wire.add(e.id); Net.changed(); }
       }
       if (line.stops.length < 2 || !Line.route(line)) { lost.push('line ' + ld.name); continue; }
       Net.lines.push(line);

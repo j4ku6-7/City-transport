@@ -268,6 +268,7 @@ b.plan, .plan { color: #2f7de1; }
 /* ---------- the buttons beside the hints while drawing ---------- */
 .hint-btns { display: flex; gap: 6px; margin-left: auto; }
 .hint-btn { border: 0; border-radius: 8px; padding: 6px 10px; background: rgba(255,255,255,.16); color: #fff; font-weight: 600; white-space: nowrap; }
+.pick-gauge.active { background: #1f6feb; }
 
 /* ---------- phones: the top bar scrolls sideways, the tools sit along the bottom, panels rise from above them ---------- */
 @media (max-width: 760px) {

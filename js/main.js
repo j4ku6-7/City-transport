@@ -394,6 +394,8 @@ const App = {
     this.bindFare();
     this.bindPhone();
     this.buildLinePicker();
+    this.gauge = Net.base();
+    for (const b of document.querySelectorAll('.pick-gauge')) b.onclick = () => this.setGauge(+b.dataset.gauge);
     $('#city-name').textContent = map.name;
     this.setTool('select');
     this.setSpeed('1');
@@ -403,6 +405,7 @@ const App = {
     if (save) {
       UI.toast(`Welcome back: day ${Game.day}, ${money(Game.money)}.`);
       if (Game.lost && Game.lost.length) UI.toast(`The street map changed since this save: ${Game.lost.join(', ')} could not be placed again.`);
+      if (Game.swapped && Game.swapped.length) UI.toast(`Trams now run only on track of their own gauge. Swapped for free, for ones that fit: ${Game.swapped.map(esc).join('; ')}.`);
     } else {
       const T = City.totals;
       UI.toast(`${map.name}: about ${fmt(T.res)} people live and ${fmt(T.jobs)} work on this map. Nobody has a bus yet.`);
@@ -556,7 +559,7 @@ const App = {
   moveStopTo(st, spot) {
     const old = { e: st.e, s: st.s, x: st.x, z: st.z, y: st.y }, ls = Net.linesAt(st);
     Object.assign(st, { e: spot.e, s: spot.s, x: spot.x, z: spot.z, y: spot.e.poly.at(spot.s).y });
-    const plans = ls.map((l) => Net.planLine(l.mode, Net.lineRefs(l), l.model));
+    const plans = ls.map((l) => Net.planLine(l.mode, Net.lineRefs(l), l.model, { prefer: l.gauge }));
     const bad = plans.findIndex((p) => !p.ok);
     const wire = [...new Map(plans.flatMap((p) => p.wire || []).map((e) => [e.id, e])).values()];
     const cost = bad >= 0 ? 0 : MOVE_COST + wire.reduce((a, e) => a + e.len * WIRE_COST, 0) + (wire.length ? OH.autoLayout(wire.map((e) => e.id), true) : 0);
@@ -742,8 +745,8 @@ const App = {
           this.hover = { kind: 'edge', e: ne.e };
           this.hoverMesh = this.edgeHighlight(ne.e, 0xff4d4d); this.scene.add(this.hoverMesh);
           const used = Net.usersOf(ne.e);
-          tip = `${esc(ne.e.name || 'Street')}: ${[Net.track.has(ne.e.id) && 'track', Net.wire.has(ne.e.id) && 'overhead wire and its supports', Net.lane.has(ne.e.id) && 'priority lane'].filter(Boolean).join(', ')}` +
-            (used.length ? `<br><span class="warn">Used by line ${used.map((l) => l.name).join(', ')}: only the priority lane can go.</span>` : '<br>Click to remove (no refund).');
+          tip = `${esc(ne.e.name || 'Street')}: ${[Net.track.has(ne.e.id) && `${GAUGES.filter((g) => Net.track.get(ne.e.id) & gaugeBit(g)).join(' and ')} mm track`, Net.wire.has(ne.e.id) && 'overhead wire and its supports', Net.lane.has(ne.e.id) && 'priority lane'].filter(Boolean).join(', ')}` +
+            (used.length ? `<br><span class="warn">Used by line ${used.map((l) => l.name).join(', ')}: only ${Net.spareRails(ne.e) ? 'the unused rail and ' : ''}the priority lane can go.</span>` : '<br>Click to remove (no refund).');
         }
       }
       if (t === 'remove' && this.hover && this.hover.kind === 'stop') {
@@ -767,7 +770,7 @@ const App = {
       if (dv) { this.hover = { kind: 'dvia', ref: dv }; this.cursorAt(dv.x, dv.e.poly.at(dv.s).y, dv.z, 0x7fd4ff); tip = 'Via point: drag it to another street, or click to take it off the route.'; }
       else if (t === 'line' && this.shift) {
         // Shift: a via point, to steer the route along this street without a stop
-        const mode = d ? d.mode : VEHICLES[this.model].mode, ref = this.viaAt(p, r, mode, d ? !!d.planned : this.planMode);
+        const mode = d ? d.mode : VEHICLES[this.model].mode, ref = this.viaAt(p, r, mode, d ? !!d.planned : this.planMode, d ? d.model : this.model);
         if (ref) ref.only = 0;                         // (the way out; the route points panel can change that)
         if (ref) {
           this.hover = { kind: 'via', ref };
@@ -778,7 +781,7 @@ const App = {
         this.hover = { kind: 'stop', st }; this.cursorAt(st.x, st.y, st.z, 0x3dff9a); tip = this.stopTip(st);
         if (d && d.refs.some((q) => q === st || q.id === st.id)) tip += '<br><span class="warn">On this line: click to take it off.</span>';
       } else {
-        const spot = Net.stopSpot(p.x, p.z, t === 'line' ? (d ? d.mode : VEHICLES[this.model].mode) : null, d ? !!d.planned : this.planMode);
+        const spot = Net.stopSpot(p.x, p.z, t === 'line' ? (d ? d.mode : VEHICLES[this.model].mode) : null, d ? !!d.planned : this.planMode, null, t === 'line' ? (d ? d.model : this.model) : null);
         if (spot.ok) {
           this.hover = { kind: 'spot', spot };
           this.cursorAt(spot.x, spot.e.poly.at(spot.s).y, spot.z, 0xffffff);
@@ -916,6 +919,8 @@ const App = {
       } else if (h.kind === 'edge') {
         const e = h.e, used = Net.usersOf(e).length;
         if (Net.lane.has(e.id)) Net.lane.delete(e.id);
+        const spare = used ? Net.spareRails(e) : 0;
+        if (spare) { const m = Net.track.get(e.id) & ~spare; if (m) Net.track.set(e.id, m); else Net.track.delete(e.id); }
         if (!used) { Net.track.delete(e.id); if (Net.wire.has(e.id)) Net.removeWire(e); }
         Net.changed();
       }
@@ -931,7 +936,7 @@ const App = {
       for (const [k, T] of Object.entries(VEHICLES)) {
         if (T.mode !== mode) continue;
         html += `<button class="pick" data-model="${k}"><span class="pk-ico">${MODES[mode].icon}</span><span class="pk-name">${T.name}${misfit(T) ? ' <span class="misfit">⚠</span>' : ''}</span>
-          <span class="pk-meta">${[`${T.cap} people`, `${T.vmax} km/h`, money(T.cost), `${money(T.perKm)}/km`, T.comfort > 0 ? '😊 comfy' : T.comfort < 0 ? '😕 rattly' : '', T.high ? 'steps up' : ''].filter(Boolean).join(' · ')}</span>
+          <span class="pk-meta">${[`${T.cap} people`, `${T.vmax} km/h`, T.gauge ? `${T.gauge.join(' or ')} mm track` : '', money(T.cost), `${money(T.perKm)}/km`, T.comfort > 0 ? '😊 comfy' : T.comfort < 0 ? '😕 rattly' : '', T.high ? 'steps up' : ''].filter(Boolean).join(' · ')}</span>
           ${misfit(T) ? `<span class="pk-desc misfit">⚠ ${misfit(T)}</span>` : ''}<span class="pk-desc">${T.desc}</span></button>`;
       }
     }
@@ -974,8 +979,8 @@ const App = {
     this.replan();
   },
   // a via point on the street nearest (x, z) within r that a line of this mode can use, or null
-  viaAt(p, r, mode, planned) {
-    const has = Net.hasFor(mode, { planned });
+  viaAt(p, r, mode, planned, model) {
+    const has = Net.hasFor(mode, { planned, gauges: VEHICLES[model].gauge });
     const ne = City.nearestEdge(p.x, p.z, r, (e) => !e.tunnel && e.cls !== 0 && (City.canUse(mode, e, true) || City.canUse(mode, e, false)) && (!has.require || has.require(e)));
     return ne ? { via: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z, name: 'via' } : null;
   },
@@ -1072,7 +1077,7 @@ const App = {
     if (!g.ref) {
       // a new via point, in among the stops and via points where it was grabbed along the way (on the way back,
       // they come in the other order)
-      const ref = this.viaAt(g.p, Math.max(40, clamp(this.camDist() / 60, 15, 60) * 2), d.mode, !!d.planned);
+      const ref = this.viaAt(g.p, Math.max(40, clamp(this.camDist() / 60, 15, 60) * 2), d.mode, !!d.planned, d.model);
       if (!ref) { this.grab = null; this.controls.enabled = true; return; }
       const poly = d.plan.dirs[g.dir].poly, order = g.dir ? d.refs.slice().reverse() : d.refs;
       let from = 0, slot = order.length;
@@ -1095,7 +1100,7 @@ const App = {
     const g = this.grab, d = this.draft, p = this.pickGround();
     if (!d || !p) return;
     // (snapping to the nearest street it can use, from a fair way off)
-    const ref = this.viaAt(p, Math.max(40, clamp(this.camDist() / 60, 15, 60) * 2), d.mode, !!d.planned);
+    const ref = this.viaAt(p, Math.max(40, clamp(this.camDist() / 60, 15, 60) * 2), d.mode, !!d.planned, d.model);
     if (!ref) { this.showTip(`<span class="dim">Drag onto a street ${d.mode === 'tram' ? 'with track' : 'this line can use'}.</span>`); return; }
     Object.assign(g.ref, { e: ref.e, s: ref.s, x: ref.x, z: ref.z });
     const key = ref.e.id + ':' + Math.round(ref.s / 5), now = performance.now();
@@ -1144,7 +1149,7 @@ const App = {
   },
   replan() {
     const d = this.draft;
-    d.plan = d.refs.length >= 2 ? Net.planLine(d.mode, d.refs, d.model, { planned: !!d.planned }) : null;
+    d.plan = d.refs.length >= 2 ? Net.planLine(d.mode, d.refs, d.model, { planned: !!d.planned, prefer: d.edit && d.edit.gauge }) : null;
     this.drawPreview();
     this.hint();
     this.drawRoutePanel();
@@ -1202,11 +1207,11 @@ const App = {
     if (ref === last) return;
     // (a tram goes on from the last stop the way the line came into it)
     const sp = d.mode === 'tram' && !last.via && d.plan && d.plan.ok ? d.plan.dirs[0].spans : null, arr = sp && sp.length ? sp[sp.length - 1].fwd : undefined;
-    const has = Net.hasFor(d.mode, { planned: !!d.planned });
+    const gauge = d.plan && d.plan.ok ? d.plan.gauge : undefined, has = Net.hasFor(d.mode, { planned: !!d.planned, gauges: gauge ? [gauge] : VEHICLES[d.model].gauge });
     const r = (arr !== undefined && City.route(d.mode, last, ref, has, arr)) || City.route(d.mode, last, ref, has);
     if (!r) { this.showTip(`<span class="warn">No way for a ${MODES[d.mode].name.toLowerCase()} from ${esc(last.name)} to here.</span>`); return; }
     let pts = [];
-    if (d.mode === 'tram') pts = Net.buildDir(r, [], [], 'tram').poly.pts;     // on the rails, as the line will run
+    if (d.mode === 'tram') pts = Net.buildDir(r, [], [], 'tram', gauge).poly.pts;     // on the rails, as the line will run
     else for (const p of r) for (const q of City.piecePoints(p.e, p.s0, p.s1)) pts.push(q);
     const pos = [], idx = [], w = clamp(this.camDist() / 300, 2, 14);
     Render.ribbon(pts, 0, w, 1.3, pos, idx);
@@ -1246,7 +1251,7 @@ const App = {
       const line = d.edit;
       const stops = d.refs.filter((r) => !r.via).map((r) => r.id ? r : Net.addStop(r));
       if (line.mode === 'tram') for (const s of stops) s.platform = true;
-      for (const e of d.plan.track) Net.track.add(e.id);
+      Net.addTrack(d.plan.track, d.plan.gauge);
       Net.addWire(d.plan.wire);
       line.stops = stops.map((s) => s.id);
       line.via = Net.viaOf(d.refs);
@@ -1272,6 +1277,7 @@ const App = {
     const d = this.draft;
     $('#finish-line').hidden = $('#cancel-draft').hidden = !d && !this.tdraft;
     $('#pick-vehicle').hidden = !(this.tool === 'line' && !d && this.pickerShut && this.phone());
+    for (const b of document.querySelectorAll('.pick-gauge')) { b.hidden = this.tool !== 'track' || !!this.tdraft; b.classList.toggle('active', +b.dataset.gauge === this.gauge); b.setAttribute('aria-pressed', +b.dataset.gauge === this.gauge); }
     $('#undo-step').hidden = !(d && !d.edit && d.refs.length) && !(this.tdraft && this.tdraft.pts && this.tdraft.pts.length);
     $('#finish-line').textContent = this.tdraft ? (this.planMode ? `Plan ${this.tdraft.kind} ⏎` : this.tdraft.kind === 'wire' ? 'String wire ⏎' : 'Lay track ⏎') : d && d.edit ? 'Save line ⏎' : d && d.planned ? 'Plan line ⏎' : 'Finish line ⏎';
     if (this.tool === 'track' || this.tool === 'wire') h = this.trackHint();
@@ -1318,7 +1324,7 @@ const App = {
     $('#line-panel').hidden = false;
     $('#lp-name').value = l.name;
     const sel = $('#lp-model');
-    sel.innerHTML = Object.entries(VEHICLES).filter(([, T]) => T.mode === l.mode).map(([k, T]) => `<option value="${k}">${misfit(T) ? '⚠ ' : ''}${T.name} · ${T.cap} people · ${money(T.cost)}</option>`).join('');
+    sel.innerHTML = Object.entries(VEHICLES).filter(([, T]) => T.mode === l.mode).map(([k, T]) => `<option value="${k}">${T.gauge && !T.gauge.includes(l.gauge) ? '⚠ ' : ''}${T.name} · ${T.cap} people · ${money(T.cost)}</option>`).join('');
     sel.value = l.model;
     $('#lp-off').value = Math.round(l.offpeak * 100);
     $('#lp-colors').innerHTML = LINE_COLORS.map((c) => `<button class="swatch" data-c="${c}" style="background:${c}"></button>`).join('');
@@ -1332,9 +1338,8 @@ const App = {
     if (!Net.lines.includes(l)) { this.closePanels(); return; }
     const T = VEHICLES[l.model], S = l.stats, r = UI.row;
     $('#lp-badge').textContent = l.name; $('#lp-badge').style.background = l.color;
-    $('#lp-type').innerHTML = `${MODES[l.mode].icon} ${MODES[l.mode].name} line` + (l.down ? `<br><span class="neg">Stopped: ${esc(l.down)}.</span>` : '') +
-      (l.spins && l.spins.length ? `<br><span class="small neg">⚠ Has to turn round on the spot at ${l.spins.slice(0, 3).map(esc).join(', ')}${l.spins.length > 3 ? ` and ${l.spins.length - 3} more` : ''}: no other way out of there.</span>` : '') +
-      (misfit(T) ? `<br><span class="small misfit">⚠ ${misfit(T)}</span>` : '');
+    $('#lp-type').innerHTML = `${MODES[l.mode].icon} ${MODES[l.mode].name} line${l.gauge ? ` · ${l.gauge} mm track` : ''}` + (l.down ? `<br><span class="neg">Stopped: ${esc(l.down)}.</span>` : '') +
+      (l.spins && l.spins.length ? `<br><span class="small neg">⚠ Has to turn round on the spot at ${l.spins.slice(0, 3).map(esc).join(', ')}${l.spins.length > 3 ? ` and ${l.spins.length - 3} more` : ''}: no other way out of there.</span>` : '');
     $('#lp-poles').hidden = l.mode === 'bus';
     const a = Net.stops.get(l.stops[0]).name, b = Net.stops.get(l.stops[l.stops.length - 1]).name;
     $('#lp-route').innerHTML = `<b>${esc(a)}</b> ⇄ <b>${esc(b)}</b> · ${l.stops.length} stops · ${(l.dirs[0].len / 1000).toFixed(1)} km`;
@@ -1373,12 +1378,15 @@ const App = {
     $('#lp-off').oninput = () => { const l = this.panelLine; l.offpeak = $('#lp-off').value / 100; Net.changed(); this.refreshLinePanel(); };
     $('#lp-model').onchange = () => {
       const l = this.panelLine, k = $('#lp-model').value, T0 = VEHICLES[l.model], T = VEHICLES[k];
-      const cost = l.n * T.cost - l.n * T0.cost * SELL_BACK;
-      UI.ask(`Switch line ${esc(l.name)} to ${T.name}?`, `<p>Sell ${l.n} × ${T0.name} for ${money(l.n * T0.cost * SELL_BACK)} and buy ${l.n} × ${T.name} for ${money(l.n * T.cost)}: <b>${money(cost)}</b> in all.</p>${misfit(T) ? `<p class="misfit">⚠ ${misfit(T)}</p>` : ''}`, 'Switch', () => {
+      // (a tram of another gauge needs track of its own all the way, and maybe wire along it)
+      const plan = Net.planLine(l.mode, Net.lineRefs(l), k, { prefer: l.gauge });
+      if (!plan.ok) { UI.toast(`A ${T.name} can't run line ${esc(l.name)}: ${plan.msg}`); $('#lp-model').value = l.model; return; }
+      const cost = l.n * T.cost - l.n * T0.cost * SELL_BACK + plan.cost;
+      UI.ask(`Switch line ${esc(l.name)} to ${T.name}?`, `<p>Sell ${l.n} × ${T0.name} for ${money(l.n * T0.cost * SELL_BACK)} and buy ${l.n} × ${T.name} for ${money(l.n * T.cost)}${plan.cost ? `, and string overhead wire for ${money(plan.cost)}` : ''}: <b>${money(cost)}</b> in all.</p>`, 'Switch', () => {
         if (Game.money < cost) { UI.toast(`Not enough money: ${money(cost)} needed.`); $('#lp-model').value = l.model; return; }
         const n = l.n;
-        Line.setCount(l, 0); l.model = k; Line.route(l); Line.setCount(l, n);
-        Game.spend(n * T.cost, 'bought'); Game.spend(-n * T0.cost * SELL_BACK, 'sold');
+        Line.setCount(l, 0); l.model = k; Net.addWire(plan.wire); Line.route(l); Line.setCount(l, n);
+        Game.spend(plan.cost, 'built'); Game.spend(n * T.cost, 'bought'); Game.spend(-n * T0.cost * SELL_BACK, 'sold');
         Net.changed(); this.refreshLinePanel();
       });
       setTimeout(() => { if (!$('#confirm').hidden) return; $('#lp-model').value = l.model; }, 0);

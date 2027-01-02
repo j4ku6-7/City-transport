@@ -31,7 +31,7 @@ It needs Python 3 with `numpy` and `Pillow`. Downloads are cached in `.osm-cache
 ## How to play
 1. **Stop** (2): click a street to place a stop (€2 000; tram platforms €5 000). Stops must be at least 60 m apart. Tram stops go only on streets with track.
 2. **Line** (3): pick bus, trolleybus or tram, then click stops in order and press **Finish line** (Enter). The route follows the streets. Trams and trolleybuses both need overhead wire (€30/m plus its supports) along the whole route; whatever's missing is strung with the line, with the supports laid out automatically.
-3. **🛤 Track** (4): trams run only where there is track, so lay it first. Click a point on a street, then more points along the way: the track follows the streets (over the track already there where it can) and costs €150 per metre of new track. Enter lays it, right-click or Backspace removes the last point, Esc cancels.
+3. **🛤 Track** (4): trams run only where there is track, so lay it first. Click a point on a street, then more points along the way: the track follows the streets (over the track already there where it can) and costs €150 per metre of new track. Choose the gauge first, **1000 mm** or **1435 mm**, with the buttons by the hint. Where there is track of the other gauge already, a third rail is laid beside it for €90 per metre, and both kinds of tram share the street. Enter lays it, right-click or Backspace removes the last point, Esc cancels.
 4. In the line panel, choose the **vehicle** model and how many run. Outside rush hours (6:15–9:00, 14:30–18:00) you can run fewer to save on drivers and energy.
 5. **Priority lane** (5): €25 per metre keeps buses out of car traffic on jammed streets.
 6. **🎫 Fare**: one ticket covers the whole trip, transfers included, and the city pays €1.40 per passenger on top. Locals care about the price; tourists hardly do.
@@ -99,7 +99,7 @@ Real models, as they run in the game's cities: their length, sections, doors and
 | Škoda 15T ForCity | 31.4 m | 210 | €330 000 | The smoothest ride on rails |
 | Siemens Combino 42 m | 42 m | 264 | €400 000 | Bern's: the most people one driver can take |
 
-A ⚠ marks a tram that would not fit the city's real track gauge: Bern has 1000 mm, Košice and Lausanne 1435 mm. It is only a mark, you can still buy and run it. Žilina has no trams of its own, so any type fits there.
+Trams run only on track of their own gauge. Bern's real track is 1000 mm, Košice's and Lausanne's 1435 mm; Žilina has none, so there you choose. A ⚠ marks a tram that can't run on the city's own track: lay its gauge first. The Flexity Outlook, 30T and Combino need 1000 mm, the KT8D5, Vario LF2+, 14T and 15T 1435 mm; the T3 and T6A5 were built for both.
 
 Drivers cost €24 per vehicle-hour; energy is paid per kilometre, and vehicles, stops, track and wires have daily upkeep. Removed vehicles sell back for 60% of their price.
 

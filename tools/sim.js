@@ -64,7 +64,7 @@ const out = vm.runInContext(`(() => {
   const c = Z[0], W = Terrain.W, D = Terrain.D;
   mk('bus', 'solo', W * 0.12, c.z, W * 0.88, c.z, 5);
   mk('trolley', 'tb12', c.x, D * 0.12, c.x, D * 0.88, 5);
-  mk('tram', 'tram3', W * 0.2, D * 0.2, W * 0.8, D * 0.8, 4);
+  mk('tram', Net.base() === 1000 ? 'flexity' : 'tram3', W * 0.2, D * 0.2, W * 0.8, D * 0.8, 4);
   console.log('  money after building: ' + Math.round(Game.money));
   for (let d = 0; d < ${days}; d++) {
     t0 = Date.now();

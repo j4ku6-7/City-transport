@@ -8,9 +8,9 @@ const Plans = {
   reset() { this.list = []; this.next = 1; this.touch(); },
   touch() { this.version++; this._track = null; this._lane = null; this._wire = null; },
   // is this street's track (or lane) planned?
-  trackPlanned(e) {
-    if (!this._track) { this._track = new Set(); for (const p of this.list) if (p.kind === 'track') for (const id of p.edges) this._track.add(id); }
-    return this._track.has(e.id);
+  trackPlanned(e, gauges = ALL_GAUGES) {
+    if (!this._track) { this._track = new Map(); for (const p of this.list) if (p.kind === 'track') for (const id of p.edges) this._track.set(id, (this._track.get(id) || 0) | gaugeBit(p.gauge)); }
+    return ((this._track.get(e.id) || 0) & gauges) !== 0;
   },
   wirePlanned(e) {
     if (!this._wire) { this._wire = new Set(); for (const p of this.list) if (p.kind === 'wire') for (const id of p.edges) this._wire.add(id); }
@@ -33,7 +33,7 @@ const Plans = {
   price(p) {
     if (p.kind === 'track') {
       const es = p.edges.map((id) => City.edges[id]);
-      return { cost: Net.trackCost(es), ok: true };
+      return { cost: Net.trackCost(es, p.gauge), ok: true };
     }
     if (p.kind === 'wire') return { cost: Net.wireCost(p.edges.map((id) => City.edges[id])), ok: true };
     if (p.kind === 'lane') {
@@ -59,7 +59,7 @@ const Plans = {
     const pr = this.price(p);
     if (!pr.ok) return pr.why;
     if (Game.money < pr.cost) return `not enough money: ${money(pr.cost)} needed`;
-    if (p.kind === 'track') Net.layTrack(p.edges.map((id) => City.edges[id]));
+    if (p.kind === 'track') Net.layTrack(p.edges.map((id) => City.edges[id]), p.gauge);
     else if (p.kind === 'wire') Net.addWire(p.edges.map((id) => City.edges[id]));
     else if (p.kind === 'lane') { for (const id of p.edges) Net.lane.add(id); Net.changed(); }
     else if (p.kind === 'stop') Net.addStop({ e: City.edges[p.e], s: p.s, x: p.x, z: p.z, name: p.name });
@@ -69,7 +69,7 @@ const Plans = {
     return null;
   },
   title(p) {
-    if (p.kind === 'track') { const L = p.edges.reduce((a, id) => a + City.edges[id].len, 0); return `🛤 Track · ${(L / 1000).toFixed(2)} km · ${esc(p.name || '')}`; }
+    if (p.kind === 'track') { const L = p.edges.reduce((a, id) => a + City.edges[id].len, 0); return `🛤 ${p.gauge} mm track · ${(L / 1000).toFixed(2)} km · ${esc(p.name || '')}`; }
     if (p.kind === 'wire') { const L = p.edges.reduce((a, id) => a + City.edges[id].len, 0); return `🚎 Overhead wire · ${(L / 1000).toFixed(2)} km · ${esc(p.name || '')}`; }
     if (p.kind === 'lane') return `🟥 Priority lane · ${esc(p.name || '')}`;
     if (p.kind === 'stop') return `🚏 Stop · ${esc(p.name)}`;
@@ -105,13 +105,19 @@ Object.assign(App, {
   planMode: false,
 
   // ---------- 🛤 the Track tool ----------
-  trackOk(e) { return !e.tunnel && e.cls !== 0 && e.cls !== PED && e.grade <= TRAM_MAX_GRADE; },
+  trackOk(e) { return !e.tunnel && (e.track0 || e.cls !== 0 && e.cls !== PED && e.grade <= TRAM_MAX_GRADE); },
+  gauge: 1435,                       // what the Track tool lays
+  setGauge(g) {
+    if (this.tdraft && this.tdraft.kind === 'track') return;
+    this.gauge = g; this.hint();
+  },
   // the 🛤 Track and 🚎 Wire tools work alike: click points along the streets, and it follows them
   laying() {
     return this.tool === 'wire'
       ? { kind: 'wire', mode: 'wire', ok: (e) => City.canUse('wire', e, true), has: (e) => Net.has.wire(e), cost: (es) => Net.wireCost(es), what: 'overhead wire', who: 'a trolleybus' }
-      : { kind: 'track', mode: 'tram', ok: (e) => this.trackOk(e), has: (e) => Net.has.track(e), cost: (es) => Net.trackCost(es), what: 'track', who: 'a tram' };
+      : { kind: 'track', mode: 'tram', ok: (e) => this.trackOk(e), has: (e) => (Net.rails(e) & gaugeBit(this.gauge)) !== 0, cost: (es) => Net.trackCost(es, this.gauge), what: `${this.gauge} mm track`, who: 'a tram' };
   },
+  layHas(K) { return K.kind === 'track' ? { ...Net.has, track: K.has } : Net.has; },
   trackHover(p, r) {
     const K = this.laying();
     const ne = City.nearestEdge(p.x, p.z, r, K.ok);
@@ -120,8 +126,8 @@ Object.assign(App, {
     this.hover = { kind: 'tpoint', ref };
     this.cursorAt(ref.x, ne.e.poly.at(ref.s).y, ref.z, K.has(ne.e) ? 0x3dff9a : 0xffa31a);
     const d = this.tdraft;
-    if (!d) return `${esc(ne.e.name || ROADS[ne.e.cls][0])}${K.has(ne.e) ? ` · has ${K.what}` : K.kind === 'track' && Plans.trackPlanned(ne.e) ? ' · track planned' : K.kind === 'wire' && Plans.wirePlanned(ne.e) ? ' · wire planned' : ''}<br>Click to start the ${K.what} here.`;
-    const last = d.pts[d.pts.length - 1], r2 = City.route(K.mode, last, ref, Net.has);
+    if (!d) return `${esc(ne.e.name || ROADS[ne.e.cls][0])}${K.has(ne.e) ? ` · has ${K.what}` : K.kind === 'track' && Plans.trackPlanned(ne.e, gaugeBit(this.gauge)) ? ' · track planned' : K.kind === 'wire' && Plans.wirePlanned(ne.e) ? ' · wire planned' : ''}<br>Click to start the ${K.what} here.`;
+    const last = d.pts[d.pts.length - 1], r2 = City.route(K.mode, last, ref, this.layHas(K));
     if (!r2) return `<span class="warn">No way for ${K.who} from the last point to here.</span>`;
     const es = r2.map((q) => q.e), c = K.cost(es.filter((e) => !d.edges.has(e.id)));
     const pts = [];
@@ -138,7 +144,7 @@ Object.assign(App, {
     const ref = h.ref;
     const K = this.laying();
     if (!this.tdraft) { this.tdraft = { kind: K.kind, pts: [ref], legs: [], edges: new Set() }; this.drawTrackDraft(); this.hint(); return; }
-    const d = this.tdraft, r = City.route(K.mode, d.pts[d.pts.length - 1], ref, Net.has);
+    const d = this.tdraft, r = City.route(K.mode, d.pts[d.pts.length - 1], ref, this.layHas(K));
     if (!r) { UI.toast(`No way for ${K.who} from the last point to there.`); return; }
     d.pts.push(ref); d.legs.push(r);
     this.trackEdges();
@@ -174,13 +180,14 @@ Object.assign(App, {
       return;
     }
     if (this.planMode) {
-      Plans.add({ kind: 'track', edges: [...d.edges], name });
-      UI.toast(`Planned ${(es.reduce((a, e) => a + e.len, 0) / 1000).toFixed(2)} km of track. Build it from 📐 Plans.`);
+      Plans.add({ kind: 'track', gauge: this.gauge, edges: [...d.edges], name });
+      UI.toast(`Planned ${(es.reduce((a, e) => a + e.len, 0) / 1000).toFixed(2)} km of ${K.what}. Build it from 📐 Plans.`);
     } else {
-      if (!c) { UI.toast('There is track along all of that already.'); this.cancelTrack(); return; }
+      if (!c) { UI.toast(`There is ${K.what} along all of that already.`); this.cancelTrack(); return; }
       if (Game.money < c) { UI.toast(`Not enough money: ${money(c)} needed.`); return; }
-      Net.layTurns(d.legs); Net.layTrack(es); Game.spend(c, 'built');
-      UI.toast(`Laid ${Math.round(c / TRACK_COST)} m of tram track (${money(c)}). Draw a tram line along it with the Line tool (3).`);
+      const L = es.reduce((a, e) => a + (K.has(e) ? 0 : e.len), 0);
+      Net.layTurns(d.legs); Net.layTrack(es, this.gauge); Game.spend(c, 'built');
+      UI.toast(`Laid ${Math.round(L)} m of ${K.what} (${money(c)}). Draw a tram line along it with the Line tool (3).`);
     }
     this.tdraft = null; this.clearPreview(); this.hint();
   },
@@ -210,9 +217,9 @@ Object.assign(App, {
         (this.planMode ? `free to plan, ${money(c)} to build now` : `<b class="${Game.money >= c ? 'good' : 'bad'}">${money(c)}</b>`) +
         '<br><span class="dim">Click to add points · right-click or Backspace removes the last · Enter strings it · Esc cancels</span>';
     }
-    if (!d) return `🛤 <b>Track</b> (${money(TRACK_COST)}/m of street)${this.planMode ? ' · <b class="plan">📐 planning</b>' : ''}: click a point on a street, then more points along the way; the track follows the streets, over the track that's there where it can. Trams only run where there is track.`;
-    const c = this.trackDraftCost(), L = [...d.edges].reduce((a, id) => a + (Net.has.track(City.edges[id]) ? 0 : City.edges[id].len), 0);
-    return `🛤 ${this.planMode ? '<b class="plan">Planned</b> track' : 'New track'} · ${(L / 1000).toFixed(2)} km new · ` +
+    if (!d) return `🛤 <b>${this.gauge} mm track</b> (${money(TRACK_COST)}/m of street, ${money(RAIL_COST)}/m for a third rail beside track of the other gauge)${this.planMode ? ' · <b class="plan">📐 planning</b>' : ''}: click a point on a street, then more points along the way; the track follows the streets, over the track that's there where it can. ${Net.home() ? `${esc(Game.map.name)}'s own track is ${Net.home()} mm. ` : ''}A tram runs only on track of its own gauge.`;
+    const c = this.trackDraftCost(), L = [...d.edges].reduce((a, id) => a + (this.laying().has(City.edges[id]) ? 0 : City.edges[id].len), 0);
+    return `🛤 ${this.planMode ? `<b class="plan">Planned</b> ${this.gauge} mm track` : `New ${this.gauge} mm track`} · ${(L / 1000).toFixed(2)} km new · ` +
       (this.planMode ? `free to plan, ${money(c)} to build now` : `<b class="${Game.money >= c ? 'good' : 'bad'}">${money(c)}</b>`) +
       '<br><span class="dim">Click to add points · right-click or Backspace removes the last · Enter lays it · Esc cancels</span>';
   },
@@ -273,7 +280,7 @@ Object.assign(App, {
     const add = (pos, idx, color, op) => { if (!pos.length) return; const m = Render.meshOf(pos, idx, mat(color, op)); m.renderOrder = 4; this.planGroup.add(m); };
     const tp = [], ti = [], lp = [], li = [], rp = [], ri = [];
     for (const p of Plans.list) {
-      if (p.kind === 'track') for (const id of p.edges) { const e = City.edges[id]; if (!Net.has.track(e)) { Render.ribbon(Render.edgePts(e), -TRACK_GAP, 2.6, 0.45, tp, ti); Render.ribbon(Render.edgePts(e), TRACK_GAP, 2.6, 0.45, tp, ti); } }
+      if (p.kind === 'track') for (const id of p.edges) { const e = City.edges[id]; if (!(Net.rails(e) & gaugeBit(p.gauge))) { Render.ribbon(Render.edgePts(e), -TRACK_GAP, 2.6, 0.45, tp, ti); Render.ribbon(Render.edgePts(e), TRACK_GAP, 2.6, 0.45, tp, ti); } }
       if (p.kind === 'wire') for (const id of p.edges) { const e = City.edges[id]; if (!Net.has.wire(e)) Render.ribbon(Render.edgePts(e), 0, 0.8, 6.5, tp, ti); }
       if (p.kind === 'lane') for (const id of p.edges) { const e = City.edges[id], o = laneOffset(e); Render.ribbon(Render.edgePts(e), o, 3, 0.45, tp, ti); Render.ribbon(Render.edgePts(e), -o, 3, 0.45, tp, ti); }
       if (p.kind === 'line') {

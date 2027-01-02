@@ -72,16 +72,16 @@ const VEHICLES = {
   combino: { mode: 'tram', gauge: [1000], name: 'Siemens Combino 42 m', look: 'combino', cap: 264, len: 42, sections: 7, secs: [7, 6.7, 3.4, 6.7, 3.4, 6.7, 7], vmax: 70, acc: 1.15, cost: 400000, perKm: 0.9, perDay: 150, doors: 8, comfort: 6,
            desc: 'Bern\'s longest tram, seven sections and narrow enough for the old town: the most people one driver can take.' },
 };
-// the gauge (mm) of each city's real tram track; a city not listed has no trams of its own, so any tram fits
+// the gauge (mm) of each city's real tram track; a city not listed has no trams of its own
 const CITY_GAUGE = { bern: 1000, kosice: 1435, lausanne: 1435 };
-// what to say of a tram not built for the city's gauge ('' if it fits); only a mark: it can still be bought and runs
-function misfit(T, map = Game.map) {
-  const g = T.gauge && map && CITY_GAUGE[map.base || map.key];
-  return g && !T.gauge.includes(g) ? `Would not fit in real life: built for ${T.gauge.join(' or ')} mm track, ${map.name} has ${g} mm.` : '';
+// what to say of a tram that can't run on the city's own track ('' if it can)
+function misfit(T) {
+  const g = T.gauge && Net.home();
+  return g && !T.gauge.includes(g) ? `Needs ${T.gauge.join(' or ')} mm track, ${Game.map.name} has ${g} mm: lay it first with 🛤 Track (4).` : '';
 }
 const DRIVER_HOUR = 24;            // € per vehicle-hour in service
 const MOVE_COST = 500;              // moving a stop to another spot
-const STOP_COST = 2000, PLATFORM_COST = 5000, TRACK_COST = 150, WIRE_COST = 30, LANE_COST = 25;   // € (track and wire per metre of street)
+const STOP_COST = 2000, PLATFORM_COST = 5000, TRACK_COST = 150, RAIL_COST = 90, WIRE_COST = 30, LANE_COST = 25;   // € (track, a third rail in track of the other gauge, and wire per metre of street)
 const UPKEEP = { stop: 6, platform: 10, track: 0.06, wire: 0.025, lane: 0.01 };                    // € per day (per metre for track, wire, lanes)
 const STOP_GAP = 60;               // metres between stops on the same street
 const LAYOVER = 150;               // seconds at least at each end of a line
@@ -90,28 +90,45 @@ const SELL_BACK = 0.6;             // vehicles sell for this share of their pric
 const laneOffset = (e) => Math.min(clamp(e.width / 4, 1.6, 3.4), e.width / 2 - 0.9);       // (on a lane as wide as one car, in its middle)
 // new tram track goes down the middle of the street, as on most real tramways: two tracks 3.2 m apart
 const TRACK_GAP = 1.6;
+const GAUGES = [1000, 1435], ALL_GAUGES = 3, gaugeBit = (g) => 1 << GAUGES.indexOf(g);      // (sets of gauges are bit masks: 1 = 1000 mm, 2 = 1435 mm)
 
 const Net = {
   reset() {
-    this.stops = new Map(); this.lines = []; this.track = new Set(); this.wire = new Set(); this.lane = new Set();
+    this.stops = new Map(); this.lines = []; this.track = new Map(); this.wire = new Set(); this.lane = new Set();
     this.turns = new Set();         // where laid track turns from one street into another: 'id-id', lower id first
     this.nextStop = 1; this.nextLine = 1; this.version = 0;
-    // real tram tracks in the streets are there to use; overhead wire is always the player's own
-    this.has = { track: (e) => e.track0 || this.track.has(e.id), wire: (e) => this.wire.has(e.id) };
-    // trams run only where track is laid (or, for plans, planned)
-    this.hasTram = { ...this.has, require: (e) => this.has.track(e) };
-    this.hasTramPlan = { ...this.has, require: (e) => this.has.track(e) || (typeof Plans !== 'undefined' && Plans.trackPlanned(e)) };
+    // (track: the streets with track the player laid, each with the gauges laid there. Real tram tracks in the streets
+    // are there to use as well; overhead wire is always the player's own)
+    this.has = { track: (e) => !!this.rails(e), wire: (e) => this.wire.has(e.id) };
     OH.reset();
   },
   changed() { this.version++; },
   hasTrack(e) { return this.has.track(e); },
+  // ---------- track gauges ----------
+  home() { const m = City.map; return (m && CITY_GAUGE[m.base || m.key]) || 0; },
+  base() { return this.home() || 1435; },
+  // the gauges a tram can run on along e; with both, they share the left rail and a third one lies beside the right
+  rails(e) { return (e.track0 ? gaugeBit(this.base()) : 0) | (this.track.get(e.id) || 0); },
+  // how far right of the track's middle a tram of gauge g runs there (the city's own gauge keeps the middle)
+  railShift(e, g) { return g && this.rails(e) === ALL_GAUGES ? (g - this.base()) / 2000 : 0; },
+  addTrack(edges, g) { for (const e of edges) this.track.set(e.id, (this.track.get(e.id) || 0) | gaugeBit(g)); },
+  // rails of a shared street that no tram line runs on, and so can go
+  spareRails(e) {
+    if (this.rails(e) !== ALL_GAUGES) return 0;
+    return this.usersOf(e).reduce((m, l) => (l.mode === 'tram' ? m & ~gaugeBit(l.gauge) : m), this.track.get(e.id) || 0);
+  },
+  // the tram most like this one that runs on gauge g
+  likeTram(model, g) {
+    const A = VEHICLES[model], far = (B) => Math.abs(B.cap - A.cap) + (!!A.high === !!B.high ? 0 : 60);
+    return Object.keys(VEHICLES).filter((k) => VEHICLES[k].gauge && VEHICLES[k].gauge.includes(g)).sort((a, b) => far(VEHICLES[a]) - far(VEHICLES[b]))[0];
+  },
   hasWire(e) { return this.has.wire(e); },
   stopList() { return [...this.stops.values()]; },
 
   // ---------- stops ----------
   // where a stop would go near (x, z): { ok, msg, e, s, x, z, name }
   // (ignore: a stop that's being moved, and so isn't in its own way)
-  stopSpot(x, z, mode = null, planned = false, ignore = null) {
+  stopSpot(x, z, mode = null, planned = false, ignore = null, model = null) {
     const fits = (e) => mode === 'tram' ? e.mainTram : mode ? e.mainRoad : (e.mainRoad || e.mainTram);
     const ne = City.nearestEdge(x, z, 35, (e) => !e.tunnel && e.cls !== 0 && fits(e));
     if (!ne) {
@@ -119,8 +136,8 @@ const Net = {
       if (any && mode) return { ok: false, msg: mode === 'tram' ? 'Trams can\'t reach this street (too steep, or cut off).' : `${MODES[mode].name}es can't use this street (pedestrian zone, tram track, or cut off from the network).` };
       return { ok: false, msg: 'Stops go on a street: click on one.' };
     }
-    if (mode === 'tram' && !this.hasTram.require(ne.e) && !(planned && this.hasTramPlan.require(ne.e))) {
-      return { ok: false, msg: `No tram track on ${ne.e.name || 'this street'}${planned ? ' (built or planned)' : ''}: lay it first with the 🛤 Track tool (4).` };
+    if (mode === 'tram' && !this.hasFor(mode, { planned, gauges: model && VEHICLES[model].gauge }).require(ne.e)) {
+      return { ok: false, msg: `No ${this.has.track(ne.e) ? VEHICLES[model].gauge.join(' or ') + ' mm' : 'tram'} track on ${ne.e.name || 'this street'}${planned ? ' (built or planned)' : ''}: lay it first with the 🛤 Track tool (4).` };
     }
     const out = { ok: true, e: ne.e, s: clamp(ne.s, 0, ne.e.len), x: ne.x, z: ne.z };
     const near = this.stopNear(ne.x, ne.z, STOP_GAP, ignore);
@@ -164,11 +181,28 @@ const Net = {
   // ---------- lines ----------
   // plan a line through these stops (existing stop objects or spots for new ones). Returns the routes and what must be built.
   // opts.planned: may run on planned track (for plans); opts.layTrack: lay the track it needs (old saves)
-  hasFor(mode, opts = {}) { return mode !== 'tram' || opts.layTrack ? this.has : opts.planned ? this.hasTramPlan : this.hasTram; },
+  // opts.gauges: the track gauges that will do (any, if not given)
+  hasFor(mode, opts = {}) {
+    if (mode !== 'tram') return this.has;
+    const m = opts.gauges ? opts.gauges.reduce((a, g) => a | gaugeBit(g), 0) : ALL_GAUGES, track = (e) => (this.rails(e) & m) !== 0;
+    // trams run only where track is laid (or, for plans, planned)
+    return { ...this.has, track, require: opts.layTrack ? undefined : (e) => track(e) || (!!opts.planned && Plans.trackPlanned(e, m)) };
+  },
   // refs may include via points ({ via: true, e, s, x, z }): the line is routed through them, without stopping
+  // (a tram made for both gauges: on the one opts.prefer says, or the city's own, if its stops are joined by that)
   planLine(mode, refs, model, opts = {}) {
-    const has = this.hasFor(mode, opts);
-    const out = { ok: true, msg: null, mode, dirs: [], newStops: 0, platforms: 0, track: [], wire: [], trackLen: 0, wireLen: 0, cost: 0, len: 0 };
+    if (mode === 'tram' && !opts.gauge) {
+      const first = (g) => (g === opts.prefer ? 2 : g === this.base() ? 1 : 0);
+      let bad = null;
+      for (const gauge of [...VEHICLES[model].gauge].sort((a, b) => first(b) - first(a))) {
+        const p = this.planLine(mode, refs, model, { ...opts, gauge });
+        if (p.ok) return p;
+        bad = bad || p;
+      }
+      return bad;
+    }
+    const has = this.hasFor(mode, { ...opts, gauges: opts.gauge && [opts.gauge] });
+    const out = { gauge: opts.gauge, ok: true, msg: null, mode, dirs: [], newStops: 0, platforms: 0, track: [], wire: [], trackLen: 0, wireLen: 0, cost: 0, len: 0 };
     // (a line starts and ends at a stop: via points before the first or after the last are left out)
     let a0 = 0, a1 = refs.length - 1;
     while (a0 < refs.length && refs[a0].via) a0++;
@@ -235,20 +269,20 @@ const Net = {
         const nm = (i) => (refs[i].via ? 'a via point' : refs[i].name || 'the new stop');
         out.ok = false;
         out.msg = `No way for a ${MODES[mode].name.toLowerCase()} from ${nm(L.fail[0])} to ${nm(L.fail[1])}` +
-          (mode === 'tram' ? (opts.layTrack ? ' (trams can\'t use motorways or climb streets steeper than 8.5%).' : ' on track. Lay the track first with the 🛤 Track tool (4).') : ' (one-way streets and pedestrian zones count).');
+          (mode === 'tram' ? (opts.layTrack ? ' (trams can\'t use motorways or climb streets steeper than 8.5%).' : ` on ${VEHICLES[model].gauge.join(' or ')} mm track. Lay it first with the 🛤 Track tool (4).`) : ' (one-way streets and pedestrian zones count).');
         return out;
       }
       if (order === back) for (const i of fwd) if (!L.kept.includes(i) && !refs[i].via) out.oneWay.push(refs[i]);
       // via points steer the route but aren't stops
       const k = L.kept.map((i, n) => n).filter((n) => !refs[L.kept[n]].via);
-      out.dirs.push(this.buildDir(L.pieces, k.map((n) => L.stopS[n]), k.map((n) => refs[L.kept[n]]), mode));
+      out.dirs.push(this.buildDir(L.pieces, k.map((n) => L.stopS[n]), k.map((n) => refs[L.kept[n]]), mode, opts.gauge));
     }
     out.len = out.dirs[0].len + out.dirs[1].len;
     // what has to be built
     const need = new Map();
     for (const d of out.dirs) for (const p of d.spans) need.set(p.e.id, p.e);
-    if (mode === 'tram' && opts.layTrack) for (const e of need.values()) if (!this.has.track(e)) { out.track.push(e); out.trackLen += e.len; }
-    if (opts.planned) out.plannedTrack = mode === 'tram' && [...need.values()].some((e) => !this.has.track(e));
+    if (mode === 'tram' && opts.layTrack) for (const e of need.values()) if (!has.track(e)) { out.track.push(e); out.trackLen += e.len; }
+    if (opts.planned) out.plannedTrack = mode === 'tram' && [...need.values()].some((e) => !has.track(e));
     // trolleybuses and trams both run off overhead wire (in tunnels it's on the ceiling, no poles needed)
     if (mode === 'trolley' || mode === 'tram') for (const e of need.values()) if (!this.has.wire(e)) { out.wire.push(e); out.wireLen += e.len; }
     for (const r of refs) {
@@ -262,7 +296,7 @@ const Net = {
   },
 
   // one direction of a line: the path as a polyline, the street pieces along it, stop positions, traffic lights
-  buildDir(pieces, stopS, stops, mode = 'bus') {
+  buildDir(pieces, stopS, stops, mode = 'bus', gauge = 0) {
     let pts = [];
     const spans = [];
     let s = 0;
@@ -298,12 +332,13 @@ const Net = {
     for (let i = 0; i < off.length; i++) {
       const sp = spans.find((q) => center.cum[i] <= q.s1 + 0.01) || spans[spans.length - 1];
       if (mode === 'tram') {
+        const sh = this.railShift(sp.e, gauge);
         // on the real track where the street has one: the track on the right, or a single track down the middle
         if (sp.e.track0) {
           const pr = City.trackPair(off[i].x, off[i].z, off[i].rz, -off[i].rx), t = pr && pr[1];
-          if (t) { off[i] = { x: t.x, y: Math.abs(t.y - off[i].y) < 1.5 ? t.y : off[i].y, z: t.z }; snapped[i] = true; continue; }
+          if (t) { off[i] = { x: t.x + off[i].rx * sh, y: Math.abs(t.y - off[i].y) < 1.5 ? t.y : off[i].y, z: t.z + off[i].rz * sh }; snapped[i] = true; continue; }
         }
-        const o = sp.e.cls === TRAMWAY ? 0 : TRACK_GAP;
+        const o = (sp.e.cls === TRAMWAY ? 0 : TRACK_GAP) + sh;
         off[i] = { x: off[i].x + off[i].rx * o, y: off[i].y, z: off[i].z + off[i].rz * o };
         continue;
       }
@@ -434,7 +469,7 @@ const Net = {
     // build what's missing
     const stops = refs.filter((r) => !r.via).map((r) => r.id ? r : this.addStop(r));
     if (plan.mode === 'tram') for (const s of stops) s.platform = true;
-    for (const e of plan.track) this.track.add(e.id);
+    this.addTrack(plan.track, plan.gauge);
     this.addWire(plan.wire);
     const used = new Set(this.lines.map((l) => l.color));
     const color = LINE_COLORS.find((c) => !used.has(c)) || LINE_COLORS[this.nextLine % LINE_COLORS.length];
@@ -452,9 +487,14 @@ const Net = {
     return line;
   },
 
-  // lay tram track along these streets (whole streets; what's there already is skipped): returns the cost
-  trackCost(edges) { let c = 0; for (const e of new Set(edges)) if (!this.has.track(e)) c += e.len * TRACK_COST; return c; },
-  layTrack(edges) { for (const e of edges) if (!this.has.track(e)) this.track.add(e.id); this.changed(); },
+  // lay tram track of gauge g along these streets (whole streets; what's there already is skipped): returns the cost
+  // (a third rail is enough where there is track of the other gauge)
+  trackCost(edges, g = this.base()) {
+    let c = 0;
+    for (const e of new Set(edges)) { const m = this.rails(e); if (!(m & gaugeBit(g))) c += e.len * (m ? RAIL_COST : TRACK_COST); }
+    return c;
+  },
+  layTrack(edges, g = this.base()) { this.addTrack(edges.filter((e) => !(this.rails(e) & gaugeBit(g))), g); this.changed(); },
   // stringing overhead wire along these streets (what's there already is skipped): wire and supports
   wireCost(edges) {
     const ids = [...new Set(edges.filter((e) => !this.has.wire(e)).map((e) => e.id))];
@@ -491,7 +531,7 @@ const Net = {
   upkeep() {
     let stops = 0, plat = 0, track = 0, wire = 0, lane = 0;
     for (const s of this.stops.values()) { stops++; if (s.platform) plat++; }
-    for (const id of this.track) track += City.edges[id].len;
+    for (const id of this.track.keys()) track += City.edges[id].len;
     for (const id of this.wire) wire += City.edges[id].len;
     for (const id of this.lane) lane += City.edges[id].len;
     return { stops, plat, track, wire, lane,
@@ -504,9 +544,9 @@ const Line = {
   newStats() { return { riders: 0, revenue: 0, cost: 0, km: 0, loadSum: 0, loadN: 0, full: 0 }; },
   // (re)compute both directions' paths from the line's stops
   route(line) {
-    const plan = Net.planLine(line.mode, Net.lineRefs(line), line.model);
+    const plan = Net.planLine(line.mode, Net.lineRefs(line), line.model, { prefer: line.gauge });
     if (!plan.ok) return false;
-    line.dirs = plan.dirs; line.spins = plan.spins.map((r) => r.name || 'a via point');
+    line.gauge = plan.gauge; line.dirs = plan.dirs; line.spins = plan.spins.map((r) => r.name || 'a via point');
     line.ride = [Net.rideTimes(line, 0), Net.rideTimes(line, 1)];
     line.cycle = line.ride[0][line.ride[0].length - 1] + line.ride[1][line.ride[1].length - 1] + 2 * LAYOVER;
     return true;
