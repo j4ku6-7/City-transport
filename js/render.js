@@ -336,14 +336,21 @@ const Render = {
   // (one carriageway of a dual carriageway: the traffic on it all goes the same way)
   stopSides(st) {
     const e = st.e;
-    if (e.oneway && !st.platform) return { sides: [1], o: Math.max(laneOffset(e) + 2.4, e.width / 2 + 1.3) };
-    return { sides: [-1, 1], o: laneOffset(e) + (st.platform ? 2.6 : 2.4) };
+    if (st.platform) return { sides: [-1, 1], o: laneOffset(e) + 2.6 };
+    // (on a deck with no pavement: on its edge strip)
+    const pave = e.cls >= 2 && e.cls <= 7 && !(e.oneway && e.cls <= 3);
+    return { sides: e.oneway ? [1] : [-1, 1], o: e.bridge && !pave ? e.width / 2 - 0.1 : Math.max(laneOffset(e) + 2.4, e.width / 2 + 1.1) };
+  },
+  // how high one stands at (x, z) beside or on street e, s along it: on its pavement where it has one there
+  standY(e, s, side, x, z) {
+    const y = e.bridge ? e.poly.at(s).y : Math.max(City.profY(e, s), Terrain.height(x, z));
+    return y + ((e.paves || []).some(([d, a, b]) => d === side && s >= a && s <= b) ? 0.3 : 0.15);
   },
   stopMesh(st) {
     const g = new THREE.Group(), e = st.e, q = e.poly.at(st.s), { sides, o } = this.stopSides(st);
     const ang = Math.atan2(-q.dz, q.dx);
     for (const side of sides) {
-      const x = q.x - q.dz * o * side, z = q.z + q.dx * o * side, y = e.bridge ? q.y : Math.max(q.y, Terrain.height(x, z));
+      const x = q.x - q.dz * o * side, z = q.z + q.dx * o * side, y = this.standY(e, st.s, side, x, z);
       const s = new THREE.Group();
       s.position.set(x, y, z); s.rotation.y = ang + (side < 0 ? Math.PI : 0);
       if (st.platform) {
@@ -1065,9 +1072,9 @@ const Render = {
         const side = one ? 1 : Math.sign((pt.x - q.x) * -q.dz + (pt.z - q.z) * q.dx) || 1;
         const shown = Math.min(list.length, 24);
         for (let i = 0; i < shown && n < im.instanceMatrix.count; i++, k++) {
-          const h = (st.id * 97 + k * 31) % 100 / 100, along = (k % 8) * 1.4 - 5 + h * 0.5, out = o + 0.3 + Math.floor(k / 8) * 0.9 + h * 0.3;
+          const h = (st.id * 97 + k * 31) % 100 / 100, along = (k % 8) * 1.4 - 5 + h * 0.5, out = o + (e.bridge ? Math.floor(k / 8) * 0.3 : 0.3 + Math.floor(k / 8) * 0.9) + h * 0.3;
           const x = q.x + q.dx * along - q.dz * out * side, z = q.z + q.dz * along + q.dx * out * side;
-          M.makeTranslation(x, (e.bridge ? q.y : Math.max(q.y, Terrain.height(x, z))) + (st.platform ? 0.35 : 0), z);
+          M.makeTranslation(x, this.standY(e, clamp(st.s + along, 0, e.len), side, x, z) + (st.platform ? 0.35 : 0), z);
           im.setMatrixAt(n, M);
           c.setHSL(h, 0.45, 0.45 + (k % 3) * 0.1); im.setColorAt(n, c);
           n++;

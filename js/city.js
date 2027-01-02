@@ -12,10 +12,11 @@ const PED = 8, TRAMWAY = 11;
 // a lane's width by class (0: the class has no lanes, its width is the one above); a street is as wide as its lanes
 // (OpenStreetMap's count, else the usual for its class: two, four on motorways and trunk roads) and a strip at the kerbs
 const LANE_W = [3.75, 3.5, 3.25, 3.25, 3.0, 3.0, 2.85, 0, 0, 3.25, 3.0, 0];
+const lanesOf = (cls, lanes, oneway) => lanes || (cls === 10 ? 1 : oneway ? (cls <= 1 ? 2 : 1) : (cls <= 1 ? 4 : 2));
 function streetWidth(cls, lanes, oneway, track) {
   const lw = LANE_W[cls];
   if (!lw) return ROADS[cls][1];
-  const n = lanes || (cls === 10 ? 1 : oneway ? (cls <= 1 ? 2 : 1) : (cls <= 1 ? 4 : 2));
+  const n = lanesOf(cls, lanes, oneway);
   // (no narrower than a car can pass a parked one, or a tram pair fits: their tracks are 3.2 m apart)
   const min = oneway ? (track ? 4.2 : 4) : track ? 6.6 : cls === 10 ? 4.5 : 5.5;
   return clamp(n * lw + (cls <= 1 ? 1.5 : 0.6), min, 24);
@@ -45,24 +46,24 @@ const CURVE = (() => {
     return [to(u), to(w), f === 1];
   };
   // the corner at v between p and q rounded off
-  const corner = (p, v, q) => {
+  const corner = (p, v, q, off = OFF) => {
     const a = unit(v, p), b = unit(v, q), turn = Math.PI - angle(a, b);
     if (a.l < 0.5 || b.l < 0.5 || turn < 0.02) return [v];
-    const T = Math.min(a.l / 2, b.l / 2, 2 * OFF / Math.sin(turn / 2)), n = 2 * Math.ceil(Math.min(turn / STEP, 24) / 2), out = [];
+    const T = Math.min(a.l / 2, b.l / 2, 2 * off / Math.sin(turn / 2)), n = 2 * Math.ceil(Math.min(turn / STEP, 24) / 2), out = [];
     for (let i = 0; i <= n; i++) { const t = i / n, s = T * (1 - t) * (1 - t), r = T * t * t; out.push({ x: v.x + a.x * s + b.x * r, z: v.z + a.z * s + b.z * r }); }
     return out;
   };
   const back = (d) => ({ x: -d.x, z: -d.z });
   // the line P as a curve; A, B: at its first / last end { pts: the points there, from the end outwards, d: the way it
   // leaves the end }, or nothing: straight off
-  const line = (P, A, B) => {
+  const line = (P, A, B, off) => {
     const L = P.length - 1;
     // each point of the data: the points there, the way in and the way out
     const knots = P.map((v, i) => {
       if (i === 0) return { pts: A ? A.pts : [v], out: A ? A.d : unit(P[0], P[1]) };
       if (i === L) return { pts: B ? B.pts.slice().reverse() : [v], in: B ? back(B.d) : unit(P[L - 1], P[L]) };
       const w = through(P[i - 1], v, P[i + 1]);
-      return w && w[2] ? { pts: [v], in: w[0], out: w[1] } : { pts: corner(P[i - 1], v, P[i + 1]), in: unit(P[i - 1], v), out: unit(v, P[i + 1]) };
+      return w && w[2] ? { pts: [v], in: w[0], out: w[1] } : { pts: corner(P[i - 1], v, P[i + 1], off), in: unit(P[i - 1], v), out: unit(v, P[i + 1]) };
     });
     const out = [...knots[0].pts];
     for (let i = 1; i <= L; i++) {
@@ -83,6 +84,7 @@ const CURVE = (() => {
 const City = {
   load(map) {
     this.map = map;
+    this.smoothRails(map);
     const N = map.nodes;
     this.nodes = [];
     for (let i = 0; i < N.length; i += 2) {
@@ -104,6 +106,7 @@ const City = {
       A.adj.push({ e, to: B, fwd: true }); B.adj.push({ e, to: A, fwd: false });
       return e;
     });
+    this.evenLanes();
     this.roundCorners();
     for (const e of this.edges) this.edgeHeights(e);
     // earth ramps up to the bridges, then the heights again on top of them, then the bridge decks
@@ -136,6 +139,55 @@ const City = {
   // track only passes near a street (across a roundabout) it was cut there and both pieces went out to that
   // junction and back: a spike, which trams would turn round in. Such pairs are joined to each other instead, at
   // a node of their own where the track is. Returns the edge records (changed ones copied; ids unchanged).
+  // The data counts the lanes of every short piece of a road (a turning lane here, a bus bay there), and a road drawn
+  // so bulges out and in again every few dozen metres. So along a road, a stretch shorter than SHORT takes the lanes of
+  // the longer one beside it; and where the count does change, it does so on a piece long enough to widen gently on.
+  evenLanes() {
+    const SHORT = 150, EASE = 45, { unit, angle } = CURVE, seen = new Set(), next = new Map();
+    const at = (j) => { const P = j.e.pts; return j.fwd ? P[1] : P[P.length - 2]; }, key = (e, n) => e.id * 2 + (e.a === n ? 0 : 1);
+    for (const n of this.nodes) {
+      const arms = n.adj.filter((j) => LANE_W[j.e.cls] && !j.e.tunnel), pairs = [];
+      arms.forEach((g, i) => { for (const h of arms.slice(i + 1)) {
+        if (g.e === h.e || g.e.cls !== h.e.cls || g.e.oneway !== h.e.oneway || (g.e.oneway && g.fwd === h.fwd)) continue;
+        const c = angle(unit(at(g), n), unit(n, at(h)));
+        if (c < 0.6) pairs.push([c, g.e, h.e]);
+      } });
+      for (const [, g, h] of pairs.sort((a, b) => a[0] - b[0])) {
+        if (next.has(key(g, n)) || next.has(key(h, n))) continue;
+        next.set(key(g, n), h); next.set(key(h, n), g);
+      }
+    }
+    for (const e0 of this.edges) {
+      if (seen.has(e0) || !LANE_W[e0.cls] || e0.tunnel) continue;
+      // the whole road through e0, end to end
+      const road = [e0]; seen.add(e0);
+      for (const back of [false, true]) for (let e = e0, n = back ? e0.a : e0.b; ;) {
+        const f = next.get(key(e, n));
+        if (!f || seen.has(f)) break;
+        seen.add(f); if (back) road.unshift(f); else road.push(f);
+        n = f.a === n ? f.b : f.a; e = f;
+      }
+      const runs = [], join = () => { for (let i = runs.length - 1; i > 0; i--) if (runs[i].n === runs[i - 1].n) { runs[i - 1].E.push(...runs[i].E); runs[i - 1].L += runs[i].L; runs.splice(i, 1); } };
+      for (const e of road) runs.push({ n: lanesOf(e.cls, e.lanes, e.oneway), E: [e], L: e.len });
+      join();
+      while (runs.length > 1) {
+        const i = runs.reduce((b, r, k) => (r.L < runs[b].L ? k : b), 0);
+        if (runs[i].L >= SHORT) break;
+        const a = runs[i - 1], b = runs[i + 1];
+        runs[i].n = (!b || (a && a.L >= b.L) ? a : b).n;
+        join();
+      }
+      for (let i = 1; i < runs.length; i++) {
+        const a = runs[i - 1], b = runs[i], [N, W] = a.n < b.n ? [a, b] : [b, a];
+        while (N.E.length > 1) {
+          const e = N === a ? N.E[N.E.length - 1] : N.E[0];
+          if (e.len >= EASE) break;
+          if (N === a) { N.E.pop(); W.E.unshift(e); } else { N.E.shift(); W.E.push(e); }
+        }
+      }
+      for (const { n, E } of runs) for (const e of E) if (n !== lanesOf(e.cls, e.lanes, e.oneway)) { e.lanes = n; e.width = streetWidth(e.cls, n, e.oneway, e.track0 || e.tramOnly); }
+    }
+  },
   // The map data's streets are straight pieces between points up to half a metre off the real line, so a bend was a row
   // of corners. A gentle bend becomes one curve through its points, on through the junctions where the street goes on.
   // A real corner is only rounded off, by at most OFF metres.
@@ -168,6 +220,54 @@ const City = {
       if (e.tramOnly) continue;
       e.pts = line(raw.get(e), ends.get(e.id * 2), ends.get(e.id * 2 + 1));
     }
+  },
+
+  // The railway's lines the same way, once, before anything reads them: the track drawn, its bridges and the trains all
+  // follow one curve. Where lines meet, each pair that runs on into each other has one direction there, and a branch
+  // leaves a switch along the track it comes off; the points where lines meet stay where they are.
+  smoothRails(map) {
+    if (!map.rails || map.railsSmooth) return;
+    map.railsSmooth = true;
+    const OFF = 2, { unit, angle, through, corner, line, back } = CURVE, key = (p) => p.x * 1e6 + p.z;
+    const ways = map.rails.map(([, f]) => { const P = []; for (let i = 0; i < f.length; i += 2) if (!i || f[i] !== f[i - 2] || f[i + 1] !== f[i - 1]) P.push({ x: f[i] / 10, z: f[i + 1] / 10 }); return P; });
+    const near = new Map();                           // each point: its neighbours along the lines, by their keys
+    for (const P of ways) P.forEach((p, i) => {
+      const m = near.get(key(p)) || new Map(); near.set(key(p), m);
+      for (const q of [P[i - 1], P[i + 1]]) if (q) m.set(key(q), q);
+    });
+    // at a point where lines meet or end: for each neighbour, how the line towards it starts there
+    const starts = new Map(), startsAt = (v) => {
+      const k = key(v);
+      if (starts.has(k)) return starts.get(k);
+      const out = new Map(), free = [...near.get(k).values()], pairs = [];
+      free.forEach((p, i) => { for (const q of free.slice(i + 1)) pairs.push([angle(unit(p, v), unit(v, q)), p, q]); });
+      let main = null;
+      for (const [, p, q] of pairs.sort((a, b) => a[0] - b[0])) {
+        if (out.has(key(p)) || out.has(key(q))) continue;
+        const w = through(p, v, q);
+        if (w && (w[2] || free.length > 2)) { out.set(key(p), { pts: [v], d: back(w[0]) }); out.set(key(q), { pts: [v], d: w[1] }); main = main || w; }
+        else if (free.length === 2) {
+          const c = corner(p, v, q, OFF), m = (c.length - 1) / 2;
+          if (m >= 1) { out.set(key(p), { pts: c.slice(0, m + 1).reverse(), d: unit(v, p) }); out.set(key(q), { pts: c.slice(m), d: unit(v, q) }); }
+        }
+      }
+      if (main) for (const q of free) if (!out.has(key(q))) {
+        const u = unit(v, q), t = [back(main[0]), main[1]].sort((a, b) => angle(u, a) - angle(u, b))[0], a = angle(u, t);
+        if (a < 0.6) { const f = Math.min(1, 4 / Math.max(u.l * a, 1e-9)); out.set(key(q), { pts: [v], d: unit({ x: 0, z: 0 }, { x: lerp(u.x, t.x, f), z: lerp(u.z, t.z, f) }) }); }
+      }
+      starts.set(k, out);
+      return out;
+    };
+    map.rails.forEach((r, j) => {
+      const P = ways[j], out = [], L = P.length - 1;
+      if (L < 1) return;
+      for (let a = 0, i = 1; i <= L; i++) {
+        if (i < L && near.get(key(P[i])).size < 3) continue;       // (cut where another line joins on)
+        const c = line(P.slice(a, i + 1), startsAt(P[a]).get(key(P[a + 1])), startsAt(P[i]).get(key(P[i - 1])), OFF);
+        out.push(...(a ? c.slice(1) : c)); a = i;
+      }
+      r[1] = out.flatMap((p) => [Math.round(p.x * 100) / 10, Math.round(p.z * 100) / 10]);
+    });
   },
 
   unspike(raw) {
@@ -420,7 +520,7 @@ const City = {
   IMPORTANCE: [0, 1, 2, 2, 3, 3, 4, 5, 7, 4, 6, 5],             // by class: lower first
   // the steepest grade each class of street is built to (motorway .. tramway)
   GRADE: [0.055, 0.07, 0.08, 0.1, 0.12, 0.2, 0.24, 0.24, 0.35, 0.12, 0.25, 0.08],
-  SMOOTH: [60, 50, 40, 40, 32, 28, 22, 16, 14, 28, 14, 30],      // metres: a bump about this long is smoothed out
+  SMOOTH: [60, 50, 40, 40, 32, 50, 46, 36, 14, 28, 14, 30],      // metres: a bump about this long is smoothed out
   grade() {
     const T = Terrain, imp = (e) => this.IMPORTANCE[e.cls], H = 2;
     const fixedY = new Map(), done = new Set();
@@ -1235,6 +1335,11 @@ const City = {
     T.fixBorders();
     return moved;
   },
+  // whether a street s metres along it is about to run into a tunnel
+  atMouth(e, s) {
+    const at = (n, d) => d < 7 && n.adj.length === 2 && n.adj.some((j) => j.e.tunnel);
+    return !e.tunnel && (at(e.a, s) || at(e.b, e.len - s));
+  },
   // a street's height s metres along it: on its graded profile (level across), else its own points
   profY(e, s) {
     if (!e.prof) return e.poly.at(s).y;
@@ -1615,9 +1720,31 @@ const City = {
           }
         }
         pts = t.pts = out;
+        this.evenTrack(out);
       }
     }
     this.indexTrams();
+  },
+  // a track's heights evened out along it: where the edge of a higher street lies over the side of its bed, the ground
+  // beside it jumps from point to point. Never lower than it was (the ground would come up through it), its ends kept
+  evenTrack(pts) {
+    const cum = [0], H = 2, R = 4;                         // samples every H metres or so; R of them either way
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+    const L = cum[cum.length - 1], n = Math.ceil(L / H);
+    if (n < 4) return;
+    const at = (V, s) => { const f = clamp(s / L, 0, 1) * n, k = Math.min(n - 1, Math.floor(f)); return lerp(V[k], V[k + 1], f - k); };
+    const g = [];
+    for (let k = 0, i = 0; k <= n; k++) {
+      const s = L * k / n;
+      while (i < pts.length - 2 && cum[i + 1] < s) i++;
+      g.push(lerp(pts[i].y, pts[i + 1].y, clamp((s - cum[i]) / ((cum[i + 1] - cum[i]) || 1), 0, 1)));
+    }
+    const Y = this.smoothSolve(g.map((_, k) => (k === 0 || k === n ? 1e6 : 1)), g, Math.pow(40 / (2 * Math.PI * H), 4));
+    // (how far the heights stand over the even line: the most near by, averaged, so it is nowhere less than here)
+    const near = (V, k, f) => { const q = Math.min(R, k, n - k); return f(V.slice(k - q, k + q + 1)); };
+    const over = g.map((v, k) => v - Y[k]), top = g.map((_, k) => near(over, k, (l) => Math.max(0, ...l)));
+    const up = g.map((_, k) => near(top, k, (l) => l.reduce((a, b) => a + b, 0) / l.length));
+    pts.forEach((p, i) => { p.y = at(Y, cum[i]) + at(up, cum[i]); });
   },
   // which tracks run through each 30 m cell: [track, piece]
   indexTrams() {
@@ -1983,8 +2110,9 @@ const City = {
   // may a vehicle of this mode drive along e (forward = from e.a to e.b)?
   canUse(mode, e, forward) {
     // (the limit is for new track: where real track runs trams do too, whatever bumps the ground has along it, as
-    // over a railway or under an overpass, which the ground's heights don't know about)
-    if (mode === 'tram') return e.cls !== 0 && (e.track0 || e.tramOnly || e.grade <= TRAM_MAX_GRADE);
+    // over a railway or under an overpass, which the ground's heights don't know about; and where a save has track laid,
+    // e.laid, though the ground has been graded anew since)
+    if (mode === 'tram') return e.cls !== 0 && (e.track0 || e.tramOnly || e.laid || e.grade <= TRAM_MAX_GRADE);
     // stringing overhead wire (the 🚎 Wire tool): along any street a trolleybus or tram might take, either way
     if (mode === 'wire') return e.cls !== 0 && e.cls !== PED && !e.tunnel;
     if (e.cls === PED || e.cls === TRAMWAY) return false;
@@ -2192,7 +2320,8 @@ const City = {
     // street it runs into or alongside, as the two halves of a dual carriageway) on that, so the two join)
     // (where it runs onto another street at a junction, on the ground there, which is that street's surface: so the
     // two join without a step even where that one climbs across it)
-    const yAt = (p, x, z) => (p.j ? gy(x, z) : p.g || p.b ? Math.max(p.y, gy(x, z)) : p.y);
+    // (and where it runs into a tunnel, on into the hillside, not up over the mouth)
+    const yAt = (p, x, z) => (p.m ? p.y : p.j ? gy(x, z) : p.g || p.b ? Math.max(p.y, gy(x, z)) : p.y);
     // the sideways (right-hand) direction at point i; ends.a / ends.b replace it at the first / last point (mitred
     // joins where two streets meet end to end, already scaled for the corner)
     const norm = (pts, i, ends) => {
@@ -2345,11 +2474,11 @@ const City = {
     };
     const halfAt = (e, s) => e.width / 2 + (e.bridge ? 0 : widening(e, s));
     // two arms a and b that carry on into each other: the taper goes on the narrower, or if that is a bridge, on the
-    // wider; 15 m for each metre either side, as far as there is room
+    // wider; 25 m for each metre either side, as far as there is room
     const widenEnd = (a, b, room) => {
       const [N, W] = a.e.width <= b.e.width ? [a, b] : [b, a], T = !N.e.bridge ? N : !W.e.bridge ? W : null, dw = (W.e.width - N.e.width) / 2;
       if (!T || dw < 0.05 || N.e.cls === PED || W.e.cls === PED) return;
-      const k = T.e.id * 2 + (T.atA ? 0 : 1), l = Math.min(clamp(15 * dw, 12, 45), room(T)), was = widens.get(k);
+      const k = T.e.id * 2 + (T.atA ? 0 : 1), l = Math.min(clamp(25 * dw, 12, 80), room(T)), was = widens.get(k);
       if (l > 1 && !(was && Math.abs(was[0]) >= dw)) { widens.set(k, [T === N ? dw : -dw, l]); T.w = T.e.width / 2 + widens.get(k)[0]; }
     };
     // the street's points every 4 m, from distance s0 to s1 along it (g: on the ground, not up on a bridge)
@@ -2367,7 +2496,7 @@ const City = {
         // (j: on another street's strip at a junction (e.held), so on the ground there: only where it is held, never
         // at an end that merely meets a deck or carries on into the next piece of the same street)
         const h = e.held, j = !!h && ((h[0] > 0 && s < h[0] + 1) || (h[1] > 0 && s > e.len - h[1] - 1));
-        out.push(e.bridge ? { x: q.x, z: q.z, y: q.y, b: true } : { x: q.x, z: q.z, y: this.profY(e, s), g: true, j, hw: e.width / 2, dw: widening(e, s) });
+        out.push(e.bridge ? { x: q.x, z: q.z, y: q.y, b: true } : { x: q.x, z: q.z, y: this.profY(e, s), g: true, m: this.atMouth(e, s), j, hw: e.width / 2, dw: widening(e, s) });
       }
       return out;
     };
@@ -3220,6 +3349,7 @@ const City = {
           const s0 = Math.min(fa, e.len / 2), s1 = Math.max(e.len - fb, e.len / 2);
           if (s1 - s0 < 1) continue;
           for (const [r0, r1] of paveRuns(e, side, s0, s1)) {
+            (e.paves = e.paves || []).push([side, r0, r1]);
             const sp = dense(e, r0, r1), a = side * w, b = side * (w + 2.2), en = endsOf(e, r0, r1);
             flatStrip(sp, Math.min(a, b), Math.max(a, b), L + 0.15, PAVE, false, en);
             wall(sp, a, L - 0.02, L + 0.15, KERB, en);

@@ -591,7 +591,7 @@ const Game = {
   // ---------- save ----------
   serialize() {
     return {
-      v: 3, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
+      v: 4, key: this.map.key, money: this.money, day: this.day, time: this.dayOver ? DAY_END : this.time, rep: this.rep, debtDays: this.debtDays,
       fare: this.fare, weather: this.weather, seed: this.seed, history: this.history, dayOver: this.dayOver,
       stops: Net.stopList().map((s) => ({ id: s.id, x: +s.x.toFixed(2), z: +s.z.toFixed(2), e: s.e.id, s: +s.s.toFixed(2), name: s.name, platform: s.platform })),
       lines: Net.lines.map((l) => ({ id: l.id, name: l.name, color: l.color, mode: l.mode, model: l.model, stops: l.stops, n: l.n, offpeak: l.offpeak,
@@ -624,6 +624,11 @@ const Game = {
         e = ne.e; s.s = ne.s;
       }
       Net.stops.set(s.id, { id: s.id, x: s.x, z: s.z, y: e.poly.at(s.s).y, e, s: s.s, name: s.name, platform: !!s.platform, q: new Map(), board: 0, alight: 0, waitSum: 0, waitN: 0 });
+    }
+    if (sameData) {
+      const steep = (d.track || []).map((id) => City.edges[id]).filter((e) => e && !City.canUse('tram', e, true));
+      for (const e of steep) e.laid = true;
+      if (steep.length) City.markMain();
     }
     let lanesLost = 0;
     for (const kind of ['track', 'wire', 'lane']) {
@@ -662,8 +667,8 @@ const Game = {
     }
     Net.changed();                   // (the wire's runs worked out before the save was opened are out of date)
     OH.fillMissing();
-    // (before version 3 the streets had other heights and unrounded corners: supports set for those can fail now)
-    if ((d.v || 1) < 3) OH.repair(Net.wire);
+    // (before version 4 the streets had other heights, widths and corners: supports set for those can fail now)
+    if ((d.v || 1) < 4) OH.repair(Net.wire);
     if (lanesLost) lost.push(`${lanesLost} priority lane${lanesLost > 1 ? 's' : ''}`);
     this.lost = lost;
     if (d.dayOver || this.time >= DAY_END) { this.time = DAY_END; this.nextDay(); }

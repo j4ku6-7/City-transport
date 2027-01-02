@@ -275,7 +275,7 @@ const Net = {
         // on the real track where the street has one: the track on the right, or a single track down the middle
         if (sp.e.track0) {
           const pr = City.trackPair(off[i].x, off[i].z, off[i].rz, -off[i].rx), t = pr && pr[1];
-          if (t) { off[i] = { x: t.x, y: off[i].y, z: t.z }; snapped[i] = true; continue; }
+          if (t) { off[i] = { x: t.x, y: Math.abs(t.y - off[i].y) < 1.5 ? t.y : off[i].y, z: t.z }; snapped[i] = true; continue; }
         }
         const o = sp.e.cls === TRAMWAY ? 0 : TRACK_GAP;
         off[i] = { x: off[i].x + off[i].rx * o, y: off[i].y, z: off[i].z + off[i].rz * o };
